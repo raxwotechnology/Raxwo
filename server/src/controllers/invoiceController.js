@@ -101,7 +101,14 @@ exports.getInvoices = async (req, res, next) => {
     const invoices = await Invoice.find(query)
       .select('-signatures.authorizer.data -signatures.seal.data')
       .populate('client', 'name email')
-      .populate('project', 'title')
+      .populate({
+        path: 'project',
+        select: 'title status projectManager assignedEmployees',
+        populate: [
+          { path: 'projectManager', select: 'name' },
+          { path: 'assignedEmployees', select: 'name' },
+        ],
+      })
       .populate('branch', 'name')
       .populate('quotationRef', 'quotationNo')
       .populate('bankAccount', 'bankName accountNumber branchName')

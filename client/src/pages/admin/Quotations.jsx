@@ -259,7 +259,13 @@ export default function AdminQuotations() {
     onSuccess: (res) => {
       qc.invalidateQueries(['quotations'])
       qc.invalidateQueries(['admin-invoices'])
-      toast.success(`Invoice ${res?.data?.invoice?.invoiceNo || ''} created successfully`)
+      qc.invalidateQueries(['admin-projects'])
+      const projectTitle = res?.data?.project?.title
+      toast.success(
+        `Invoice ${res?.data?.invoice?.invoiceNo || ''} created${projectTitle ? ` · Project "${projectTitle}" ready for team assignment` : ''}`,
+        { duration: 5000 },
+      )
+      if (res?.data?.projectWarning) toast.error(res.data.projectWarning, { duration: 8000 })
       setConvertTarget(null)
     },
     onError: e => toast.error(e.response?.data?.message || 'Failed'),
