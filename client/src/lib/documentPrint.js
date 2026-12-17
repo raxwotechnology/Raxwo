@@ -14,17 +14,38 @@ function esc(s) {
 }
 
 /** Letterhead: logo + name + tagline left; contact right */
-export function buildDocumentLetterheadHtml(settings, { forPrint = true, showTagline } = {}) {
+/**
+ * layout: 'inline' (default) = logo left, company name + tagline beside it.
+ *         'stacked' = company name on top, logo directly below it (the logo
+ *         already carries the tagline, so the text tagline is not repeated).
+ */
+export function buildDocumentLetterheadHtml(settings, { forPrint = true, showTagline, layout = 'inline', logoSrc } = {}) {
   const company = buildCompanyFromSettings(settings)
-  
+
   const tagline =
     showTagline !== undefined
       ? showTagline
       : settings.letterheadTagline?.trim() || settings.siteDescription?.trim() || 'Next Level Tech'
-  
+
   // Use absolute URLs for logo to ensure cross-origin compatibility on print/PDF
-  const logo = companyLogoHtml(company, { forPrint, maxHeight: 64 })
+  // logoSrc lets a document use a specific logo (e.g. the dark-text version for white paper)
+  const logo = logoSrc
+    ? `<img src="${String(logoSrc).replace(/"/g, '')}" alt="" style="max-height:64px;max-width:200px;object-fit:contain;display:block"/>`
+    : companyLogoHtml(company, { forPrint, maxHeight: 64 })
   const contactHtml = contactBlockHtml(company)
+
+  if (layout === 'stacked') {
+    return `
+    <header class="doc-letterhead" style="display:flex;align-items:flex-start;justify-content:space-between;padding-bottom:18px;border-bottom:3px solid #0ea5e9;margin-bottom:24px">
+      <div style="display:flex;flex-direction:column;align-items:center;gap:6px;">
+        <h1 style="margin:0;font-size:24px;font-weight:900;color:#0f172a;letter-spacing:-0.02em;line-height:1.2;word-break:break-word">${esc(company.name)}</h1>
+        <div style="flex-shrink:0">${logo}</div>
+      </div>
+      <div style="text-align:right;flex-shrink:0;">
+        ${contactHtml}
+      </div>
+    </header>`
+  }
 
   return `
     <header class="doc-letterhead" style="display:flex;align-items:flex-start;justify-content:space-between;padding-bottom:18px;border-bottom:3px solid #0ea5e9;margin-bottom:24px">
@@ -92,7 +113,20 @@ export function documentPrintStyles() {
   `
 }
 
-export function directorSealBlockHtml({ directorName, sealUrl, forPrint = true }) {
+const SIGNATORY_ROLE_LABELS = {
+  director: 'Director',
+  admin: 'Admin',
+  manager: 'Manager',
+  hr: 'HR',
+}
+
+/** Display label for a signatory role key (e.g. 'hr' -> 'HR'); '' when no role. */
+export function signatoryRoleLabel(role) {
+  if (!role) return ''
+  return SIGNATORY_ROLE_LABELS[role] || role.charAt(0).toUpperCase() + role.slice(1)
+}
+
+export function directorSealBlockHtml({ directorName, sealUrl, roleLabel, forPrint = true }) {
   if (!directorName && !sealUrl) return ''
   let src = ''
   if (sealUrl) {
@@ -107,7 +141,7 @@ export function directorSealBlockHtml({ directorName, sealUrl, forPrint = true }
     <div class="doc-seal-block" style="margin-top:40px;text-align:right;page-break-inside:avoid">
       ${src ? `<img src="${src.replace(/"/g, '')}" alt="Seal" style="max-height:90px;object-fit:contain;display:inline-block"/>` : ''}
       ${directorName ? `<p style="margin:10px 0 0;font-weight:700;font-size:11pt;color:#0f172a">${esc(directorName)}</p>` : ''}
-      <p style="margin:4px 0 0;font-size:9pt;color:#64748b">Authorized Signatory</p>
+      <p style="margin:4px 0 0;font-size:9pt;color:#64748b">${esc(roleLabel || 'Authorized Signatory')}</p>
     </div>`
 }
 

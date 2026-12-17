@@ -1,6 +1,11 @@
 import { formatMoney } from '../../lib/currencies'
-import { buildDocumentLetterheadHtml, directorSealBlockHtml } from '../../lib/documentPrint'
+import { buildDocumentLetterheadHtml, directorSealBlockHtml, signatoryRoleLabel } from '../../lib/documentPrint'
 import DocumentTotalsSection from './DocumentTotalsSection'
+
+// Dark-text logo for white paper (the site logo has white text for dark backgrounds)
+const DOCUMENT_LOGO_URL = typeof window !== 'undefined'
+  ? new URL(`${import.meta.env.BASE_URL || '/'}raxwo-logo-dark.png`, window.location.origin).href
+  : '/raxwo-logo-dark.png'
 
 const PAYMENT_LABELS = {
   cash: 'Cash',
@@ -38,6 +43,7 @@ export default function QuotationPrintBody({
   const roleProfile = siteSettings.signatures?.[q.directorRole] || null
   const directorName = q.directorName || roleProfile?.label || siteSettings.quotationDirectorName || ''
   const sealUrl = q.directorSealUrl || roleProfile?.url || siteSettings.sealUrl || ''
+  const roleLabel = signatoryRoleLabel(q.directorRole || siteSettings.quotationDirectorRole)
   const thanks = thankYouMessage ?? siteSettings.quotationThankYouMessage ?? 'We appreciate your business and look forward to the opportunity to work with you. Should you have any questions regarding this quotation, please do not hesitate to contact us.'
   const notes = editableNotes !== undefined ? editableNotes : q.notes
   const terms = editableTerms !== undefined ? editableTerms : q.terms
@@ -61,6 +67,8 @@ export default function QuotationPrintBody({
               __html: buildDocumentLetterheadHtml(siteSettings, {
                 forPrint: false,
                 showTagline: siteSettings.letterheadTagline || 'Next Level Tech',
+                layout: 'stacked',
+                logoSrc: DOCUMENT_LOGO_URL,
               }),
             }}
           />
@@ -170,7 +178,7 @@ export default function QuotationPrintBody({
         <div
           style={{ marginTop: '20px', textAlign: 'right', pageBreakInside: 'avoid' }}
           dangerouslySetInnerHTML={{
-            __html: directorSealBlockHtml({ directorName, sealUrl, forPrint: false }),
+            __html: directorSealBlockHtml({ directorName, sealUrl, roleLabel, forPrint: false }),
           }}
         />
       )}

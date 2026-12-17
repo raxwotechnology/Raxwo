@@ -155,7 +155,8 @@ exports.createQuotation = async (req, res, next) => {
       generatedBy: req.user._id,
       preparedBy: String(req.body.preparedBy || '').trim() || req.user.name || '',
       notes: String(req.body.notes || '').trim(),
-      terms: String(req.body.terms || '').trim(),
+      // Terms are controlled by admin in Settings (default terms template), not per quotation.
+      terms: String(settings?.quotationTermsTemplate || '').trim(),
       bankBranch: String(req.body.bankBranch || '').trim(),
       directorRole: role,
       directorName: String(req.body.directorName || '').trim() || roleLabel || '',
@@ -215,7 +216,9 @@ exports.updateQuotation = async (req, res, next) => {
     const allowed = ['draft', 'sent', 'accepted', 'confirmed', 'rejected', 'expired', 'converted'];
     const updates = { ...req.body };
     if (updates.notes != null) updates.notes = String(updates.notes || '').trim()
-    if (updates.terms != null) updates.terms = String(updates.terms || '').trim()
+    // Terms are fixed when the quotation is created (from the admin's default template)
+    // and cannot be changed per quotation afterwards.
+    delete updates.terms
     if (updates.bankBranch != null) updates.bankBranch = String(updates.bankBranch || '').trim()
     if (updates.directorRole != null) updates.directorRole = String(updates.directorRole || '').trim()
     if (updates.directorName != null) updates.directorName = String(updates.directorName || '').trim()

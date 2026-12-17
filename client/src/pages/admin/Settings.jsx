@@ -356,7 +356,8 @@ export default function AdminSettings() {
             <h4 className="font-bold text-sm text-slate-800">Quotation defaults</h4>
             <div><label className="form-label">Thank you message (printed)</label><textarea {...reg3('quotationThankYouMessage')} className="form-input min-h-16" rows={2} /></div>
             <div><label className="form-label">Default notes template</label><textarea {...reg3('quotationNotesTemplate')} className="form-input min-h-16" rows={2} /></div>
-            <div><label className="form-label">Default terms template</label><textarea {...reg3('quotationTermsTemplate')} className="form-input min-h-16" rows={2} /></div>
+            <div><label className="form-label">Default terms & conditions</label><textarea {...reg3('quotationTermsTemplate')} className="form-input min-h-16" rows={5} placeholder={'One term per line, e.g.\n50% advance payment required\nDelivery within 2 weeks'} />
+              <p className="text-xs text-slate-500 mt-1">Added to every new quotation and cannot be edited on the quotation. Existing quotations keep the terms they were created with.</p></div>
             <div><label className="form-label">Director name (seal)</label><input {...reg3('quotationDirectorName')} className="form-input" /></div>
             <div><label className="form-label">Default signatory role</label>
               <select {...reg3('quotationDirectorRole')} className="form-select">

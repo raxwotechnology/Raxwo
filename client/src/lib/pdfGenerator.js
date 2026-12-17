@@ -7,7 +7,9 @@ import { jsPDF } from 'jspdf';
  * Puppeteer on the backend.
  */
 export async function htmlStringToPdfDownload(htmlString, filename, opts = {}) {
-  const { fitToOnePage = false, letterScale = 1 } = opts;
+  // format: any jsPDF page format ('a4' default, 'a5', 'letter', 'legal').
+  // Content is rendered at A4 width and scaled to the chosen page width.
+  const { fitToOnePage = false, letterScale = 1, format = 'a4' } = opts;
   const container = document.createElement('div');
   // 794px width is exactly 210mm at 96 DPI (A4 width)
   container.style.width = '794px';
@@ -55,8 +57,7 @@ export async function htmlStringToPdfDownload(htmlString, filename, opts = {}) {
 
     const imgData = canvas.toDataURL('image/jpeg', 0.98);
 
-    // A4 size in mm
-    const pdf = new jsPDF('p', 'mm', 'a4');
+    const pdf = new jsPDF('p', 'mm', format);
     const pdfWidth = pdf.internal.pageSize.getWidth();
     const pdfHeight = pdf.internal.pageSize.getHeight();
     
@@ -75,7 +76,7 @@ export async function htmlStringToPdfDownload(htmlString, filename, opts = {}) {
       pdf.addImage(imgData, 'JPEG', 0, position, pdfWidth, totalImgHeightInMm);
       heightLeft -= pdfHeight;
 
-      // Add subsequent pages if the content is longer than one A4 page
+      // Add subsequent pages if the content is longer than one page
       while (heightLeft > 0) {
         position = heightLeft - totalImgHeightInMm;
         pdf.addPage();
