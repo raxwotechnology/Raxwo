@@ -35,6 +35,8 @@ export default function AdminProjects() {
   const [linkedInvoices, setLinkedInvoices] = useState([])
   const [clientSelectLabel, setClientSelectLabel] = useState('')
   const [selectedClientData, setSelectedClientData] = useState(null)
+  // Business rule: every project comes from a quotation → invoice
+  const [sourceInvoiceId, setSourceInvoiceId] = useState('')
 
   const { register, handleSubmit, reset, setValue, watch } = useForm({ defaultValues: { progress: 0, budget: 0, client: '' } })
 
@@ -46,7 +48,14 @@ export default function AdminProjects() {
     queryFn: () => api.get(`/invoices?client=${watchedClient}`).then((r) => r.data),
     enabled: showModal && Boolean(watchedClient),
   })
-  const clientInvoices = useMemo(() => clientInvData?.invoices || [], [clientInvData?.invoices])
+  // Client invoices that are free or already belong to the project being edited
+  const clientInvoices = useMemo(
+    () => (clientInvData?.invoices || []).filter(
+      (i) => !i.project || String(i.project._id || i.project) === String(editing?._id),
+    ),
+    [clientInvData?.invoices, editing?._id],
+  )
+  const clientInvoicesLoaded = Boolean(clientInvData)
 
   useEffect(() => {
     if (!watchedClient) {
@@ -54,13 +63,17 @@ export default function AdminProjects() {
       setSelectedClientData(null)
       return
     }
-    setLinkedInvoices((prev) => {
-      const next = prev.filter((id) => clientInvoices.some((i) => String(i._id) === String(id)))
-      return next.length === prev.length ? prev : next
-    })
+    // Only drop links once the client's invoices have loaded; filtering against the
+    // still-empty list used to clear every linked invoice when Edit was opened.
+    if (clientInvoicesLoaded) {
+      setLinkedInvoices((prev) => {
+        const next = prev.filter((id) => clientInvoices.some((i) => String(i._id) === String(id)))
+        return next.length === prev.length ? prev : next
+      })
+    }
     // Fetch client user profile to get logo / avatar preview
     api.get(`/users/${watchedClient}`).then(r => setSelectedClientData(r.data?.user || r.data)).catch(() => {})
-  }, [watchedClient, clientInvoices])
+  }, [watchedClient, clientInvoices, clientInvoicesLoaded])
 
   useEffect(() => {
     if (!linkedInvoices.length || !clientInvoices.length) return
@@ -82,6 +95,34 @@ export default function AdminProjects() {
     queryKey: ['branches'],
     queryFn: () => api.get('/branches').then(r => r.data),
   })
+
+  const { data: openInvData } = useQuery({
+    queryKey: ['invoices-without-project'],
+    queryFn: () => api.get('/invoices').then((r) => r.data),
+    enabled: showModal && !editing,
+  })
+  const invoicesWithoutProject = useMemo(
+    () => (openInvData?.invoices || []).filter((i) => !i.project && i.status !== 'cancelled'),
+    [openInvData?.invoices],
+  )
+  const sourceInvoice = invoicesWithoutProject.find((i) => String(i._id) === String(sourceInvoiceId))
+
+  // Fill the project from the chosen invoice (client, service, branch, budget, deadline)
+  const pickSourceInvoice = (id) => {
+    setSourceInvoiceId(id)
+    const inv = invoicesWithoutProject.find((i) => String(i._id) === String(id))
+    if (!inv) { setLinkedInvoices([]); return }
+    const quoteTitle = inv.quotationRef?.title
+    setValue('title', quoteTitle && quoteTitle !== 'Quotation' ? quoteTitle : `${inv.client?.name || 'Client'} – ${inv.invoiceNo}`)
+    setValue('description', `Project for invoice ${inv.invoiceNo}${inv.quotationRef?.quotationNo ? ` (quotation ${inv.quotationRef.quotationNo})` : ''}.`)
+    setValue('client', inv.client?._id || inv.client || '')
+    setClientSelectLabel(inv.client?.name || '')
+    setValue('serviceType', inv.serviceType || 'Other')
+    setValue('branch', inv.branch?._id || inv.branch || '')
+    setValue('budget', Number(inv.total) || 0)
+    if (inv.dueDate) setValue('deadline', new Date(inv.dueDate).toISOString().slice(0, 10))
+    setLinkedInvoices([String(inv._id)])
+  }
 
   const projects = (projData?.projects || []).filter(p =>
     (!search || p.title?.toLowerCase().includes(search.toLowerCase())) &&
@@ -152,6 +193,7 @@ export default function AdminProjects() {
     setCommissionAllocations([])
     setLinkedInvoices([])
     setClientSelectLabel('')
+    setSourceInvoiceId('')
   }
 
   const toggleTeamMember = emp => {
@@ -182,10 +224,15 @@ export default function AdminProjects() {
 
   const toggleInvoice = (invId) => {
     const id = String(invId)
+    if (editing?.invoice && id === String(editing.invoice._id || editing.invoice)) return // source invoice stays linked
     setLinkedInvoices((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   }
 
   const onSubmit = d => {
+    if (!editing && !sourceInvoiceId) {
+      toast.error('Select the invoice this project is for')
+      return
+    }
     const finalAllocations = selectedTeam.map((userId) => {
       const emp = employees.find((e) => String(e.userId?._id) === String(userId))
       const empId = emp?._id || userId
@@ -217,6 +264,13 @@ export default function AdminProjects() {
       delete payload.invoice
       payload.linkedInvoices = []
     }
+    if (!editing) {
+      // New projects start in planning at 0%; priority uses the default
+      payload.invoice = sourceInvoiceId
+      payload.status = 'planning'
+      payload.progress = 0
+      delete payload.priority
+    }
     editing ? updateMut.mutate({ id: editing._id, data: payload }) : createMut.mutate(payload)
   }
 
@@ -224,6 +278,15 @@ export default function AdminProjects() {
   const budget = Number(watch('budget') || 0)
   const totalCommission = commissionAllocations.reduce((s, a) => s + Number(a.commission || 0), 0)
   const commissionRemaining = budget - totalCommission
+  // Fields that come from the invoice are read-only (new projects, and projects created from an invoice)
+  const fromInvoice = !editing || Boolean(editing.invoice)
+  const legacyEdit = Boolean(editing) && !editing.invoice
+  const watchedBranch = watch('branch')
+  const sourceSummary = {
+    client: editing ? editing.client?.name : sourceInvoice?.client?.name,
+    currency: editing ? (editing.budgetCurrency || 'LKR') : (sourceInvoice?.currency || 'LKR'),
+    branch: branches.find((b) => String(b._id) === String(watchedBranch))?.name || 'No branch',
+  }
 
   return (
     <div className="space-y-5 animate-fade-in">
@@ -247,7 +310,7 @@ export default function AdminProjects() {
             title="Projects Report"
             filters={{ Status: statusFilter, Branch: branches.find(b => b._id === branchFilter)?.name }}
           />
-          <button onClick={() => { reset({ progress: 0, budget: 0 }); setEditing(null); setSelectedTeam([]); setCommissionAllocations([]); setLinkedInvoices([]); setClientSelectLabel(''); setShowModal(true) }} className="btn-primary">
+          <button onClick={() => { reset({ progress: 0, budget: 0 }); setEditing(null); setSelectedTeam([]); setCommissionAllocations([]); setLinkedInvoices([]); setClientSelectLabel(''); setSourceInvoiceId(''); setShowModal(true) }} className="btn-primary">
             <FiPlus size={15}/> New Project
           </button>
         </div>
@@ -389,7 +452,7 @@ export default function AdminProjects() {
           <motion.div initial={{opacity:0,scale:0.95}} animate={{opacity:1,scale:1}}
             className="bg-white rounded-2xl shadow-2xl w-full max-w-4xl max-h-[90vh] sm:max-h-[92vh] flex flex-col my-auto overflow-hidden border border-slate-200">
             <div className="flex items-center justify-between p-4 sm:p-6 border-b bg-white shrink-0">
-              <h3 className="text-lg font-bold text-primary font-heading">{editing ? 'Edit Project' : 'New Project'}</h3>
+              <h3 className="text-lg font-bold text-primary font-heading">{editing ? 'Edit Project' : 'New Project from Invoice'}</h3>
               <button type="button" onClick={closeModal} className="p-2 hover:bg-gray-100 rounded-lg"><FiX/></button>
             </div>
 
@@ -403,9 +466,51 @@ export default function AdminProjects() {
                       <input {...register('title', {required: true})} className="form-input" placeholder="e.g. ERP System for XYZ Company"/></div>
                     <div><label className="form-label">Description *</label>
                       <textarea {...register('description', {required: !editing})} rows={2} className="form-input resize-none" placeholder="Project scope and objectives"/></div>
+                    {!editing && (
+                      <div>
+                        <label className="form-label">Invoice *</label>
+                        <select className="form-select" value={sourceInvoiceId} onChange={(e) => pickSourceInvoice(e.target.value)}>
+                          <option value="">Select an invoice without a project…</option>
+                          {invoicesWithoutProject.map((inv) => (
+                            <option key={inv._id} value={inv._id}>
+                              {inv.invoiceNo} · {inv.client?.name || 'Client'} · {inv.currency || 'LKR'} {Number(inv.total || 0).toLocaleString()}
+                            </option>
+                          ))}
+                        </select>
+                        <p className="text-xs text-slate-400 mt-1">
+                          {invoicesWithoutProject.length === 0
+                            ? 'Every invoice already has a project. Convert a quotation to an invoice to start a new one.'
+                            : 'Projects come from a converted quotation. Client, service, branch and budget are taken from the invoice.'}
+                        </p>
+                      </div>
+                    )}
+                    {fromInvoice && (editing || sourceInvoice) && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
+                        {[
+                          ['Client', sourceSummary.client || '—'],
+                          ['Service', watch('serviceType') || '—'],
+                          ['Branch', sourceSummary.branch],
+                          ['Budget', `${sourceSummary.currency} ${budget.toLocaleString()}`],
+                        ].map(([label, value]) => (
+                          <div key={label} className="min-w-0">
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">{label}</p>
+                            <p className="text-sm font-semibold text-slate-800 truncate">{value}</p>
+                          </div>
+                        ))}
+                        <p className="col-span-2 sm:col-span-4 text-[11px] text-slate-400">From the invoice (read-only).</p>
+                      </div>
+                    )}
+                    {fromInvoice && (
+                      <>
+                        <input type="hidden" {...register('serviceType')} />
+                        <input type="hidden" {...register('branch')} />
+                        <input type="hidden" {...register('budget', { valueAsNumber: true })} />
+                      </>
+                    )}
+                    <input type="hidden" {...register('client')} />
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {legacyEdit && (
                       <div className="sm:col-span-2 lg:col-span-1"><label className="form-label">Client</label>
-                        <input type="hidden" {...register('client')} />
                         <SearchableSelect
                           value={watchedClient || ''}
                           onChange={(v, opt) => {
@@ -434,6 +539,8 @@ export default function AdminProjects() {
                         )}
                         <p className="text-xs text-slate-400 mt-1">Leave empty for internal / no client</p>
                       </div>
+                      )}
+                      {editing && (
                       <div className="sm:col-span-2 lg:col-span-3">
                         <label className="form-label">Client invoices (optional)</label>
                         {!watchedClient ? (
@@ -445,9 +552,10 @@ export default function AdminProjects() {
                             {clientInvoices.map((inv) => {
                               const checked = linkedInvoices.includes(String(inv._id))
                               const pay = invoicePaymentDisplay(inv)
+                              const isSource = Boolean(editing?.invoice) && String(inv._id) === String(editing.invoice._id || editing.invoice)
                               return (
                                 <label key={inv._id} className={`flex items-center gap-3 px-3 py-2.5 cursor-pointer ${checked ? 'bg-blue-50/60' : 'hover:bg-gray-50'}`}>
-                                  <input type="checkbox" checked={checked} onChange={() => toggleInvoice(inv._id)} className="w-4 h-4 accent-secondary" />
+                                  <input type="checkbox" checked={checked} disabled={isSource} onChange={() => toggleInvoice(inv._id)} className="w-4 h-4 accent-secondary" title={isSource ? 'Source invoice of this project' : undefined} />
                                   <span className="flex-1 text-sm font-medium text-gray-800">{inv.invoiceNo}</span>
                                   <span className={`badge text-[10px] ${pay.badgeClass}`}>{pay.label}</span>
                                   <span className="text-xs text-gray-500">{(inv.currency || 'LKR')} {(inv.remainingBalance ?? 0).toLocaleString()}</span>
@@ -456,25 +564,38 @@ export default function AdminProjects() {
                             })}
                           </div>
                         )}
-                        <p className="text-xs text-slate-400 mt-1">Only invoices for the selected client can be linked. The first selected invoice sets the project deadline.</p>
+                        <p className="text-xs text-slate-400 mt-1">
+                          {editing?.invoice
+                            ? 'You can link more invoices of the same client. The source invoice stays linked.'
+                            : 'Only invoices for the selected client can be linked. The first selected invoice sets the project deadline.'}
+                        </p>
                       </div>
-                      <div><label className="form-label">Service Type</label>
-                        <select {...register('serviceType')} className="form-select">
-                          {SERVICE_TYPES.map(s => <option key={s} value={s}>{s}</option>)}
-                        </select></div>
-                      <div><label className="form-label">Branch</label>
-                        <select {...register('branch')} className="form-select">
-                          <option value="">No branch</option>
-                          {branches.map(b => <option key={b._id} value={b._id}>{b.name}</option>)}
-                        </select></div>
-                      <div><label className="form-label">Status</label>
-                        <select {...register('status')} className="form-select">
-                          {['planning','active','on_hold','completed','completed_payment_pending','paid_completed','overdue','cancelled'].map(s => <option key={s} value={s} className="capitalize">{s.replace(/_/g, ' ')}</option>)}
-                        </select></div>
-                      <div><label className="form-label">Priority</label>
-                        <select {...register('priority')} className="form-select">
-                          {['low','medium','high','critical'].map(p => <option key={p} value={p} className="capitalize">{p}</option>)}
-                        </select></div>
+                      )}
+                      {legacyEdit && (
+                        <>
+                          <div><label className="form-label">Service Type</label>
+                            <select {...register('serviceType')} className="form-select">
+                              {SERVICE_TYPES.map(s => <option key={s} value={s}>{s}</option>)}
+                            </select></div>
+                          <div><label className="form-label">Branch</label>
+                            <select {...register('branch')} className="form-select">
+                              <option value="">No branch</option>
+                              {branches.map(b => <option key={b._id} value={b._id}>{b.name}</option>)}
+                            </select></div>
+                        </>
+                      )}
+                      {editing && (
+                        <>
+                          <div><label className="form-label">Status</label>
+                            <select {...register('status')} className="form-select">
+                              {['planning','active','on_hold','completed','completed_payment_pending','paid_completed','overdue','cancelled'].map(s => <option key={s} value={s} className="capitalize">{s.replace(/_/g, ' ')}</option>)}
+                            </select></div>
+                          <div><label className="form-label">Priority</label>
+                            <select {...register('priority')} className="form-select">
+                              {['low','medium','high','critical'].map(p => <option key={p} value={p} className="capitalize">{p}</option>)}
+                            </select></div>
+                        </>
+                      )}
                       <div><label className="form-label">Project Manager</label>
                         <select {...register('projectManager')} className="form-select">
                           <option value="">Select manager</option>
@@ -488,11 +609,15 @@ export default function AdminProjects() {
                         <input {...register('startDate')} type="date" className="form-input"/></div>
                       <div><label className="form-label">Deadline</label>
                         <input {...register('deadline')} type="date" className="form-input"/></div>
-                      <div><label className="form-label">Budget (LKR) *</label>
-                        <input {...register('budget', {valueAsNumber: true})} type="number" placeholder="0" className="form-input"/></div>
+                      {legacyEdit && (
+                        <div><label className="form-label">Budget (LKR) *</label>
+                          <input {...register('budget', {valueAsNumber: true})} type="number" placeholder="0" className="form-input"/></div>
+                      )}
                     </div>
-                    <div><label className="form-label">Progress ({progressValue}%)</label>
-                      <input {...register('progress', {valueAsNumber: true})} type="range" min={0} max={100} className="w-full accent-secondary"/></div>
+                    {editing && (
+                      <div><label className="form-label">Progress ({progressValue}%)</label>
+                        <input {...register('progress', {valueAsNumber: true})} type="range" min={0} max={100} className="w-full accent-secondary"/></div>
+                    )}
                   </div>
                 </div>
 

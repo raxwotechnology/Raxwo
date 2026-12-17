@@ -28,9 +28,36 @@ async function applyInvoiceLinks(payload) {
   return { invoiceIds };
 }
 
+const badRequest = (message) => Object.assign(new Error(message), { statusCode: 400 });
+
+/**
+ * Business rule: every project comes from a quotation → invoice.
+ * The first invoice is required and is the source of truth for client,
+ * service type, branch and budget; it must not already belong to a project.
+ */
+async function applyInvoiceSourceFields(payload) {
+  const ids = normalizeInvoiceIds(payload);
+  if (!ids.length) throw badRequest('A project must be created from an invoice. Select an invoice.');
+  const primaryId = payload.invoice ? String(payload.invoice) : ids[0];
+  const invoices = await Invoice.find({ _id: { $in: ids } }).select('client serviceType branch total currency project');
+  if (invoices.length !== ids.length) throw badRequest('One or more invoices were not found');
+  const taken = invoices.find((inv) => inv.project);
+  if (taken) throw badRequest('This invoice is already linked to a project');
+  const primary = invoices.find((inv) => String(inv._id) === primaryId) || invoices[0];
+
+  payload.invoice = primary._id;
+  payload.linkedInvoices = [primary._id, ...ids.filter((id) => id !== String(primary._id))];
+  payload.client = primary.client;
+  if (primary.serviceType) payload.serviceType = primary.serviceType;
+  if (primary.branch) payload.branch = primary.branch; else delete payload.branch;
+  payload.budget = Number(primary.total) || 0;
+  payload.budgetCurrency = primary.currency || 'LKR';
+}
+
 /** Create a project, link its invoices and send the usual notifications. */
 async function createProjectWithSideEffects(body) {
   const payload = { ...body };
+  await applyInvoiceSourceFields(payload);
   if (!payload.client) delete payload.client;
   if (!payload.projectManager) delete payload.projectManager;
   if (!payload.branch) delete payload.branch;

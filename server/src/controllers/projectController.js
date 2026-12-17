@@ -94,6 +94,16 @@ exports.updateProject = async (req, res, next) => {
     if (payload.projectManager === '') delete payload.projectManager;
     if (Array.isArray(payload.assignedEmployees)) payload.assignedEmployees = payload.assignedEmployees.filter(Boolean);
 
+    // Projects that came from an invoice keep client / service / branch / budget from it
+    const source = await Project.findById(req.params.id).select('invoice');
+    if (source?.invoice) {
+      ['client', 'serviceType', 'branch', 'budget', 'budgetCurrency', 'invoice'].forEach((k) => delete payload[k]);
+      if (Array.isArray(payload.linkedInvoices)) {
+        payload.linkedInvoices = [...new Set([String(source.invoice), ...payload.linkedInvoices.map(String)])];
+        payload.invoice = source.invoice;
+      }
+    }
+
     const hasInvoicePayload = payload.invoice !== undefined || payload.linkedInvoices !== undefined;
     if (hasInvoicePayload) {
       const existing = await Project.findById(req.params.id).select('client');
