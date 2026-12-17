@@ -8,7 +8,7 @@ import api from '../../lib/api'
 import { assignableEmployeesUrl } from '../../lib/employeeApi'
 import { mediaUrl } from '../../lib/media'
 import toast from 'react-hot-toast'
-import { FiPlus, FiX, FiFolder, FiSearch, FiEdit2, FiTrash2, FiUsers, FiInfo, FiUser, FiCheckCircle, FiCheckSquare } from 'react-icons/fi'
+import { FiPlus, FiX, FiFolder, FiSearch, FiEdit2, FiTrash2, FiUsers, FiInfo, FiUser, FiCheckCircle, FiCheckSquare, FiAlertCircle, FiUserPlus } from 'react-icons/fi'
 import { invoicePaymentDisplay } from '../../lib/invoicePayment'
 import SearchableSelect from '../../components/ui/SearchableSelect'
 import { lookupLoaders } from '../../lib/lookupApi'
@@ -18,6 +18,8 @@ import { useDeleteWithPassword } from '../../components/admin/DeletePasswordGate
 const SERVICE_TYPES = ['ERP', 'POS', 'Hosting', 'Website', 'Maintenance', 'Custom', 'Other']
 const statusColor = { planning:'badge-gray', active:'badge-green', on_hold:'badge-yellow', completed:'badge-blue', paid_completed:'badge-green', cancelled:'badge-red', overdue:'badge-red' }
 const paymentStatusColor = { unpaid: 'badge-yellow', partial: 'badge-blue', paid: 'badge-green', none: 'badge-gray' }
+// Finished or cancelled projects don't need a team, so they are not highlighted
+const NO_TEAM_NEEDED_STATUSES = ['completed', 'completed_payment_pending', 'paid_completed', 'cancelled']
 const priorityColor = { low:'badge-gray', medium:'badge-yellow', high:'badge-red', critical:'badge-purple' }
 
 export default function AdminProjects() {
@@ -152,7 +154,7 @@ export default function AdminProjects() {
     message: 'Enter your admin password to permanently delete this project.',
   })
 
-  const openEdit = p => {
+  const openEdit = (p, { focusTeam = false } = {}) => {
     setEditing(p)
     setValue('title', p.title || '')
     setValue('description', p.description || '')
@@ -184,6 +186,9 @@ export default function AdminProjects() {
     }))
     setCommissionAllocations(allocs)
     setShowModal(true)
+    if (focusTeam) {
+      setTimeout(() => document.getElementById('project-team-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 350)
+    }
   }
 
   const closeModal = () => {
@@ -348,8 +353,16 @@ export default function AdminProjects() {
           <div className="col-span-3 text-center py-16 text-gray-400">
             <FiFolder size={40} className="mx-auto mb-2 opacity-30"/>No projects found
           </div>
-        ) : projects.map(p => (
-          <motion.div key={p._id} initial={{opacity:0,y:10}} animate={{opacity:1,y:0}} className="card card-body card-hover">
+        ) : projects.map(p => {
+          const needsTeam = !(p.assignedEmployees?.length) && !NO_TEAM_NEEDED_STATUSES.includes(p.status)
+          return (
+          <motion.div key={p._id} initial={{opacity:0,y:10}} animate={{opacity:1,y:0}}
+            className={`card card-body card-hover ${needsTeam ? '!border-2 !border-amber-400 bg-amber-50/30' : ''}`}>
+            {needsTeam && (
+              <div className="mb-3 -mt-1 flex items-center gap-1.5 text-[11px] font-semibold text-amber-700">
+                <FiAlertCircle size={13}/> Team not assigned
+              </div>
+            )}
             <div className="flex items-start justify-between mb-3">
               <div className="flex gap-1.5 flex-wrap">
                 <span className={`badge capitalize ${statusColor[p.status]||'badge-gray'}`}>{p.status?.replace('_',' ')}</span>
@@ -439,11 +452,21 @@ export default function AdminProjects() {
               )
             })()}
 
-            <button onClick={() => navigate(`/admin/projects/${p._id}`)} className="mt-4 w-full py-2 bg-slate-50 hover:bg-slate-100 text-secondary font-medium text-sm rounded-xl transition-colors border border-slate-100 flex justify-center items-center gap-1.5">
+            {needsTeam && (
+              <button
+                type="button"
+                onClick={() => openEdit(p, { focusTeam: true })}
+                className="mt-4 w-full py-2 bg-amber-500 hover:bg-amber-600 text-white font-semibold text-sm rounded-xl transition-colors flex justify-center items-center gap-1.5"
+              >
+                <FiUserPlus size={14}/> Assign team
+              </button>
+            )}
+            <button onClick={() => navigate(`/admin/projects/${p._id}`)} className={`${needsTeam ? 'mt-2' : 'mt-4'} w-full py-2 bg-slate-50 hover:bg-slate-100 text-secondary font-medium text-sm rounded-xl transition-colors border border-slate-100 flex justify-center items-center gap-1.5`}>
               <FiInfo size={14}/> View Full Details
             </button>
           </motion.div>
-        ))}
+          )
+        })}
       </div>
 
       {/* Create/Edit Modal */}
@@ -624,7 +647,7 @@ export default function AdminProjects() {
                 <hr className="border-gray-100"/>
 
                 <div>
-                  <h4 className="text-sm font-bold text-gray-700 mb-1 flex items-center gap-2"><FiUsers size={14}/> Team & Commissions</h4>
+                  <h4 id="project-team-section" className="text-sm font-bold text-gray-700 mb-1 flex items-center gap-2 scroll-mt-4"><FiUsers size={14}/> Team & Commissions</h4>
                   <p className="text-xs text-gray-400 mb-3">Assign employees — basic salary is shown from employee records (not editable). Set commission for each selected member.</p>
                   <div className="overflow-x-auto border border-gray-100 rounded-xl">
                     <div className="min-w-[500px]">
