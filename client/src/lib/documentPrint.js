@@ -19,6 +19,11 @@ function esc(s) {
  *         'stacked' = company name on top, logo directly below it (the logo
  *         already carries the tagline, so the text tagline is not repeated).
  */
+/** Dark-text logo for white paper (the site logo has white text for dark backgrounds). */
+export const DOCUMENT_LOGO_URL = typeof window !== 'undefined'
+  ? new URL(`${import.meta.env.BASE_URL || '/'}raxwo-logo-dark.png`, window.location.origin).href
+  : '/raxwo-logo-dark.png'
+
 export function buildDocumentLetterheadHtml(settings, { forPrint = true, showTagline, layout = 'inline', logoSrc } = {}) {
   const company = buildCompanyFromSettings(settings)
 

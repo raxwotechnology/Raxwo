@@ -393,7 +393,7 @@ async function buildInvoiceDocumentHtml(invoice) {
       : '';
 
   const body = `
-    ${buildLetterhead(settings)}
+    ${buildLetterhead(settings, { stacked: true, logoOverride: getDocumentLogoDataUri() })}
     <div style="font-family:'Segoe UI',system-ui,sans-serif;color:#0f172a;font-size:10.5pt;line-height:1.55;padding:24px 28px;border:1px solid #cbd5e1;border-radius:4px">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:20px;page-break-inside:avoid">
         <div>

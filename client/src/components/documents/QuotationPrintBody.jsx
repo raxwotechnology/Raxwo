@@ -1,11 +1,6 @@
 import { formatMoney } from '../../lib/currencies'
-import { buildDocumentLetterheadHtml, directorSealBlockHtml, signatoryRoleLabel } from '../../lib/documentPrint'
+import { buildDocumentLetterheadHtml, directorSealBlockHtml, signatoryRoleLabel, DOCUMENT_LOGO_URL } from '../../lib/documentPrint'
 import DocumentTotalsSection from './DocumentTotalsSection'
-
-// Dark-text logo for white paper (the site logo has white text for dark backgrounds)
-const DOCUMENT_LOGO_URL = typeof window !== 'undefined'
-  ? new URL(`${import.meta.env.BASE_URL || '/'}raxwo-logo-dark.png`, window.location.origin).href
-  : '/raxwo-logo-dark.png'
 
 const PAYMENT_LABELS = {
   cash: 'Cash',
