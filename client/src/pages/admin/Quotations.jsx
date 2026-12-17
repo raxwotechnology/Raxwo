@@ -901,31 +901,48 @@ export default function AdminQuotations() {
                   </label>
                 </div>
 
-                {/* Current seal preview */}
-                {watch('directorSealUrl') ? (
-                  <div className="flex items-center gap-3">
-                    <img
-                      src={(() => { const u = watch('directorSealUrl'); return u?.startsWith('data:') || u?.startsWith('http') ? u : mediaUrl(u) })()}
-                      alt="Seal"
-                      className="max-h-14 object-contain rounded border border-slate-200 bg-white p-1"
-                    />
-                    <button
-                      type="button"
-                      className="text-xs text-red-500 hover:text-red-700 font-medium"
-                      onClick={() => setValue('directorSealUrl', '', { shouldDirty: true })}
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-400 italic">No seal selected</p>
-                )}
+                {/* Current seal preview — shows the same seal the document uses:
+                    the one chosen for this quotation, else the selected role's saved
+                    signature, else the company seal (same order as QuotationPrintBody). */}
+                {(() => {
+                  const toSrc = (u) => (u?.startsWith('data:') || u?.startsWith('http') ? u : mediaUrl(u))
+                  const chosen = watch('directorSealUrl')
+                  const roleKey = watch('directorRole') || siteSettings.quotationDirectorRole || ''
+                  const roleSig = siteSettings.signatures?.[roleKey]?.url || ''
+                  const fallback = roleSig || siteSettings.sealUrl || ''
+                  const fallbackLabel = roleSig
+                    ? `Default ${siteSettings.signatures?.[roleKey]?.label || roleKey} signature from Settings`
+                    : 'Default company seal from Settings'
+                  if (chosen) {
+                    return (
+                      <div className="flex items-center gap-3">
+                        <img src={toSrc(chosen)} alt="Seal" className="max-h-14 object-contain rounded border border-slate-200 bg-white p-1" />
+                        <button
+                          type="button"
+                          className="text-xs text-red-500 hover:text-red-700 font-medium"
+                          onClick={() => setValue('directorSealUrl', '', { shouldDirty: true })}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    )
+                  }
+                  if (fallback) {
+                    return (
+                      <div className="flex items-center gap-3">
+                        <img src={toSrc(fallback)} alt="Seal" className="max-h-14 object-contain rounded border border-slate-200 bg-white p-1" />
+                        <p className="text-xs text-slate-500">{fallbackLabel}</p>
+                      </div>
+                    )
+                  }
+                  return <p className="text-xs text-slate-400 italic">No seal selected</p>
+                })()}
 
                 {/* Select from saved seals (per role) */}
                 {(() => {
                   const opts = []
                   if (siteSettings.sealUrl) opts.push({ id: '_company', label: 'Company seal', url: siteSettings.sealUrl })
-                  ;['admin', 'manager', 'hr'].forEach((k) => {
+                  ;['director', 'admin', 'manager', 'hr'].forEach((k) => {
                     const sig = siteSettings.signatures?.[k]
                     if (sig?.url) opts.push({ id: k, label: `${sig.label || k.charAt(0).toUpperCase() + k.slice(1)} seal`, url: sig.url })
                   })
