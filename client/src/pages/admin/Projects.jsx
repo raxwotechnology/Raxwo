@@ -357,9 +357,9 @@ export default function AdminProjects() {
           const needsTeam = !(p.assignedEmployees?.length) && !NO_TEAM_NEEDED_STATUSES.includes(p.status)
           return (
           <motion.div key={p._id} initial={{opacity:0,y:10}} animate={{opacity:1,y:0}}
-            className={`card card-body card-hover ${needsTeam ? '!border-2 !border-amber-400 bg-amber-50/30' : ''}`}>
+            className={`card card-body card-hover ${needsTeam ? '!border-2 !border-red-500 bg-red-50/30' : ''}`}>
             {needsTeam && (
-              <div className="mb-3 -mt-1 flex items-center gap-1.5 text-[11px] font-semibold text-amber-700">
+              <div className="mb-3 -mt-1 flex items-center gap-1.5 text-[11px] font-semibold text-red-600">
                 <FiAlertCircle size={13}/> Team not assigned
               </div>
             )}
@@ -456,7 +456,7 @@ export default function AdminProjects() {
               <button
                 type="button"
                 onClick={() => openEdit(p, { focusTeam: true })}
-                className="mt-4 w-full py-2 bg-amber-500 hover:bg-amber-600 text-white font-semibold text-sm rounded-xl transition-colors flex justify-center items-center gap-1.5"
+                className="mt-4 w-full py-2 bg-red-500 hover:bg-red-600 text-white font-semibold text-sm rounded-xl transition-colors flex justify-center items-center gap-1.5"
               >
                 <FiUserPlus size={14}/> Assign team
               </button>
