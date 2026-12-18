@@ -6,7 +6,7 @@ import api from '../../lib/api'
 import useAuthStore from '../../store/authStore'
 import toast from 'react-hot-toast'
 import html2canvas from 'html2canvas'
-import { jsPDF } from 'jspdf'
+import { canvasToPdfDownload } from '../../lib/pdfGenerator'
 import * as XLSX from 'xlsx'
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, RadarChart, Radar, PolarGrid, PolarAngleAxis, PieChart, Pie, Cell, Legend } from 'recharts'
 import { FiZap, FiTrendingUp, FiTrendingDown, FiGlobe, FiInstagram, FiSearch, FiTarget, FiBarChart2, FiCheckCircle, FiXCircle, FiArrowLeft, FiDownload, FiFileText, FiSettings, FiSave, FiUserPlus, FiX, FiRefreshCw } from 'react-icons/fi'
@@ -198,21 +198,7 @@ export default function AdminAIAnalyzer() {
     setIsExportingPDF(true);
     try {
       const canvas = await html2canvas(dashboardRef.current, { scale: 1.5, useCORS: true });
-      const imgData = canvas.toDataURL('image/png');
-      const pdf = new jsPDF('p', 'mm', 'a4');
-      const pdfWidth = pdf.internal.pageSize.getWidth();
-      const pdfHeight = (canvas.height * pdfWidth) / canvas.width;
-      let heightLeft = pdfHeight;
-      let position = 0;
-      pdf.addImage(imgData, 'PNG', 0, position, pdfWidth, pdfHeight);
-      heightLeft -= pdf.internal.pageSize.getHeight();
-      while (heightLeft >= 0) {
-        position = heightLeft - pdfHeight;
-        pdf.addPage();
-        pdf.addImage(imgData, 'PNG', 0, position, pdfWidth, pdfHeight);
-        heightLeft -= pdf.internal.pageSize.getHeight();
-      }
-      pdf.save(`AI_Analytics_${mktgPlatform}_${new Date().toISOString().split('T')[0]}.pdf`);
+      await canvasToPdfDownload(canvas, `AI_Analytics_${mktgPlatform}_${new Date().toISOString().split('T')[0]}.pdf`, { title: 'AI Analytics report', margin: 6 });
     } catch (error) {
       console.error('[AI Analyzer] PDF export failed:', error)
       toast.error('PDF export failed — try again')

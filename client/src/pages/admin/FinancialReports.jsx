@@ -83,16 +83,10 @@ export default function FinancialReports() {
       if (branchFilter) p.set('branch', branchFilter)
       if (paymentMethod) p.set('paymentMethod', paymentMethod)
       const res = await api.get(`/finance/export?${p.toString()}`, { responseType: 'blob' })
-      const blob = new Blob([res.data], { type: res.headers['content-type'] })
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
       const ext = format === 'excel' ? 'xlsx' : 'pdf'
-      a.download = `${dataset}.${ext}`
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      URL.revokeObjectURL(a.href)
-      toast.success(`Report exported`)
+      const { saveExportResponse } = await import('../../lib/pdfGenerator')
+      const saved = await saveExportResponse(res, `${dataset}.${ext}`, { title: 'Financial report' })
+      if (saved) toast.success(`Report exported`)
     } catch { toast.error('Export failed') }
   }
 

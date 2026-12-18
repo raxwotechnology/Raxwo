@@ -121,7 +121,8 @@ export default function AdminExports() {
       if (format === 'pdf' && contentType && contentType.includes('text/html')) {
         const htmlText = await res.data.text()
         const { htmlStringToPdfDownload } = await import('../../lib/pdfGenerator')
-        await htmlStringToPdfDownload(htmlText, filename)
+        // Cancelled in the PDF options dialog: nothing was exported
+        if (!(await htmlStringToPdfDownload(htmlText, filename))) return
       } else {
         const mime = {
           pdf: 'application/pdf',

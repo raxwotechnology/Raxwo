@@ -1777,7 +1777,7 @@ export default function AdminSubscriptions() {
                                   if (invoiceId) {
                                     const { htmlStringToPdfDownload } = await import('../../lib/pdfGenerator');
                                     const htmlRes = await api.get(`/invoices/${invoiceId}/pdf?html=true&t=${Date.now()}`, { responseType: 'text' });
-                                    await htmlStringToPdfDownload(htmlRes.data, `Invoice_${invoiceId}.pdf`);
+                                    await htmlStringToPdfDownload(htmlRes.data, `Invoice_${res.data?.invoice?.invoiceNo || invoiceId}.pdf`);
                                   }
                                 } catch (e) { toast.error(e.response?.data?.message || 'Failed to create invoice'); }
                               }}
