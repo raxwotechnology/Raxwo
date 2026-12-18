@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '../../lib/api'
@@ -9,7 +9,7 @@ import toast from 'react-hot-toast'
 import {
   FiPlus, FiSearch, FiEdit2, FiTrash2, FiFileText,
   FiLink, FiServer, FiAlertCircle, FiDollarSign, FiX, FiList, FiEye, FiExternalLink,
-  FiMail, FiMessageSquare, FiUsers, FiCheck, FiPauseCircle, FiPlayCircle
+  FiMail, FiMessageSquare, FiUsers, FiCheck, FiPauseCircle, FiPlayCircle, FiSend
 } from 'react-icons/fi'
 import { motion, AnimatePresence } from 'framer-motion'
 import ExportBar from '../../components/ui/ExportBar'
@@ -68,6 +68,129 @@ function Modal({ open, onClose, title, children, footer, maxWidth = 'max-w-3xl' 
 }
 
 /* ─── Main Component ────────────────────────────────────── */
+// Row action: send this subscription's payment history to the client by Email / SMS
+const ROW_SEND_OPTIONS = [
+  { key: 'email', label: 'Email', methods: ['email'], icon: FiMail, tone: 'text-blue-600' },
+  { key: 'sms', label: 'SMS', methods: ['sms'], icon: FiMessageSquare, tone: 'text-emerald-600' },
+  { key: 'both', label: 'Email + SMS', methods: ['email', 'sms'], icon: FiSend, tone: 'text-indigo-600' },
+]
+
+function RowSendMenu({ sub }) {
+  const [open, setOpen] = useState(false)
+  const [pos, setPos] = useState({ top: 0, left: 0 })
+  const [sending, setSending] = useState(null)
+  const btnRef = useRef(null)
+  const menuRef = useRef(null)
+  const client = sub.client || {}
+
+  useEffect(() => {
+    if (!open) return
+    const close = (e) => {
+      if (e.type === 'keydown' && e.key !== 'Escape') return
+      if (e.type === 'mousedown' && (menuRef.current?.contains(e.target) || btnRef.current?.contains(e.target))) return
+      setOpen(false)
+    }
+    const onScroll = () => setOpen(false)
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', close)
+    window.addEventListener('scroll', onScroll, true)
+    window.addEventListener('resize', onScroll)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', close)
+      window.removeEventListener('scroll', onScroll, true)
+      window.removeEventListener('resize', onScroll)
+    }
+  }, [open])
+
+  const toggle = () => {
+    if (!open && btnRef.current) {
+      const r = btnRef.current.getBoundingClientRect()
+      const width = 224
+      const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8))
+      const below = r.bottom + 6
+      const top = below + 210 > window.innerHeight ? Math.max(8, r.top - 6 - 200) : below
+      setPos({ top, left })
+    }
+    setOpen((o) => !o)
+  }
+
+  const send = async (opt) => {
+    if (opt.methods.includes('email') && !client.email && !(opt.methods.includes('sms') && client.phone)) {
+      toast.error('This client has no email address'); return
+    }
+    if (opt.methods.includes('sms') && !client.phone && !(opt.methods.includes('email') && client.email)) {
+      toast.error('This client has no phone number'); return
+    }
+    setSending(opt.key)
+    try {
+      await api.post(`/subscriptions/${sub._id}/send-history`, { methods: opt.methods })
+      const sent = opt.methods.filter((m) => (m === 'email' ? client.email : client.phone))
+      const label = sent.map((m) => (m === 'email' ? 'Email' : 'SMS')).join(' + ')
+      toast.success(`Payment history sent to ${client.name || 'client'} via ${label}`)
+      setOpen(false)
+    } catch (e) {
+      toast.error(e.response?.data?.message || 'Send failed')
+    } finally {
+      setSending(null)
+    }
+  }
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        onClick={toggle}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className={`p-1.5 rounded-lg text-sky-600 hover:bg-sky-50 ${open ? 'bg-sky-50' : ''}`}
+        title="Send to client (Email / SMS)"
+      >
+        <FiSend size={14} />
+      </button>
+      {open && createPortal(
+        <div
+          ref={menuRef}
+          role="menu"
+          style={{ position: 'fixed', top: pos.top, left: pos.left, width: 224 }}
+          className="z-[1000] bg-white rounded-xl shadow-xl border border-slate-200 py-1.5 text-left"
+        >
+          <div className="px-3 pt-1 pb-2 border-b border-slate-100">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Send payment history</p>
+            <p className="text-xs text-slate-600 truncate" title={client.name}>{client.name || 'Client'}</p>
+          </div>
+          {ROW_SEND_OPTIONS.map((opt) => {
+            const Icon = opt.icon
+            const hint = opt.key === 'email' ? (client.email || 'No email address')
+              : opt.key === 'sms' ? (client.phone || 'No phone number')
+              : 'Both channels'
+            const missing = (opt.key === 'email' && !client.email) || (opt.key === 'sms' && !client.phone)
+              || (opt.key === 'both' && !client.email && !client.phone)
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                role="menuitem"
+                disabled={!!sending || missing}
+                onClick={() => send(opt)}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-left hover:bg-slate-50 disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <Icon size={14} className={`shrink-0 ${opt.tone}`} />
+                <span className="flex-1 min-w-0">
+                  <span className="block text-sm font-medium text-slate-700">{sending === opt.key ? 'Sending…' : opt.label}</span>
+                  <span className="block text-[11px] text-slate-400 truncate">{hint}</span>
+                </span>
+              </button>
+            )
+          })}
+        </div>,
+        document.body
+      )}
+    </>
+  )
+}
+
 export default function AdminSubscriptions() {
   const qc = useQueryClient()
   const [showForm, setShowForm] = useState(false)
@@ -1040,6 +1163,7 @@ export default function AdminSubscriptions() {
                         <button onClick={() => { setSelectedSub(s); setShowViewModal(true); }} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100" title="View"><FiEye size={14} /></button>
                         <button onClick={() => openPayment(s)} className="p-1.5 rounded-lg text-green-500 hover:bg-green-50" title="Record Payment"><FiDollarSign size={14} /></button>
                         <button onClick={() => { setSelectedSub(s); setShowHistoryModal(true); }} className="p-1.5 rounded-lg text-indigo-500 hover:bg-indigo-50" title="Payment Ledger & History"><FiList size={14} /></button>
+                        <RowSendMenu sub={s} />
                         <button
                           onClick={() => toggleHoldMut.mutate({ id: s._id, currentStatus: s.status })}
                           disabled={toggleHoldMut.isPending}
