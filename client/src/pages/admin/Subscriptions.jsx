@@ -9,7 +9,8 @@ import toast from 'react-hot-toast'
 import {
   FiPlus, FiSearch, FiEdit2, FiTrash2, FiFileText,
   FiLink, FiServer, FiAlertCircle, FiDollarSign, FiX, FiList, FiEye, FiExternalLink,
-  FiMail, FiMessageSquare, FiUsers, FiCheck, FiPauseCircle, FiPlayCircle
+  FiMail, FiMessageSquare, FiUsers, FiCheck, FiPauseCircle, FiPlayCircle,
+  FiTrendingUp, FiClock, FiAlertTriangle, FiRepeat, FiActivity, FiCheckCircle
 } from 'react-icons/fi'
 import { motion, AnimatePresence } from 'framer-motion'
 import ExportBar from '../../components/ui/ExportBar'
@@ -68,6 +69,35 @@ function Modal({ open, onClose, title, children, footer, maxWidth = 'max-w-3xl' 
 }
 
 /* ─── Main Component ────────────────────────────────────── */
+// Summary card for the top of the page: white card, coloured icon, large figure
+const SUMMARY_TONES = {
+  green: 'bg-emerald-50 text-emerald-600 ring-emerald-100',
+  blue: 'bg-sky-50 text-sky-600 ring-sky-100',
+  red: 'bg-red-50 text-red-600 ring-red-100',
+  navy: 'bg-slate-100 text-slate-700 ring-slate-200',
+}
+
+function SummaryCard({ label, amount, count, tone, icon: Icon, sub, alert = false }) {
+  return (
+    <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-md transition-shadow flex items-start gap-4 min-w-0">
+      <div className={`w-11 h-11 rounded-xl ring-1 flex items-center justify-center shrink-0 ${SUMMARY_TONES[tone]}`}>
+        <Icon size={20} />
+      </div>
+      <div className="min-w-0">
+        <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{label}</p>
+        <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums truncate">
+          {count !== undefined ? (
+            Number(count || 0).toLocaleString()
+          ) : (
+            <><span className="text-sm font-semibold text-slate-400 mr-1">LKR</span>{Number(amount || 0).toLocaleString()}</>
+          )}
+        </p>
+        <p className={`mt-1 text-xs font-medium truncate ${alert ? 'text-red-600' : 'text-slate-400'}`}>{sub}</p>
+      </div>
+    </div>
+  )
+}
+
 export default function AdminSubscriptions() {
   const qc = useQueryClient()
   const [showForm, setShowForm] = useState(false)
@@ -556,35 +586,22 @@ export default function AdminSubscriptions() {
         </div>
       </div>
 
-      {/* KPI Cards — Categorized Figures */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        {analyticsViewMode === 'monthly' ? (
-          [
-            { label: 'Monthly Collected', value: `LKR ${(overview.monthlyCollected || 0).toLocaleString()}`, cls: 'kpi-green', sub: selectedMonth ? `Month: ${selectedMonth}` : 'Current Month' },
-            { label: 'Pending Payments', value: `LKR ${(overview.pendingPayments || 0).toLocaleString()}`, cls: 'kpi-blue', sub: `Expected: LKR ${(overview.totalMRR || 0).toLocaleString()}` },
-            { label: 'Overdue Payments', value: `LKR ${(overview.overduePayments || 0).toLocaleString()}`, cls: 'kpi-red', sub: `${overview.overdueCount || 0} Overdue Subscriptions` },
-            { label: 'Total Collected', value: `LKR ${(overview.totalCollected || 0).toLocaleString()}`, cls: 'kpi-navy', sub: 'All-time Revenue' },
-          ].map(({ label, value, cls, sub }) => (
-            <div key={label} className={`kpi-card ${cls}`}>
-              <p className="text-xs uppercase text-slate-500 font-medium">{label}</p>
-              <p className="text-2xl font-bold text-primary mt-1">{value}</p>
-              <p className="text-[11px] text-slate-400 font-medium mt-1">{sub}</p>
-            </div>
-          ))
-        ) : (
-          [
-            { label: 'Monthly MRR', value: `LKR ${(overview.totalMRR || 0).toLocaleString()}`, cls: 'kpi-blue', sub: 'Monthly Recurring' },
-            { label: 'Total Overdue', value: `LKR ${(overview.totalOverdue || 0).toLocaleString()}`, cls: 'kpi-red', sub: `${overview.overdueCount || 0} Overdue Subscriptions` },
-            { label: 'Total Collected', value: `LKR ${(overview.totalCollected || 0).toLocaleString()}`, cls: 'kpi-green', sub: 'All-time Income' },
-            { label: 'Active Subs', value: overview.activeCount || 0, cls: 'kpi-navy', sub: 'Active Contracts' },
-          ].map(({ label, value, cls, sub }) => (
-            <div key={label} className={`kpi-card ${cls}`}>
-              <p className="text-xs uppercase text-slate-500 font-medium">{label}</p>
-              <p className="text-2xl font-bold text-primary mt-1">{value}</p>
-              <p className="text-[11px] text-slate-400 font-medium mt-1">{sub}</p>
-            </div>
-          ))
-        )}
+      {/* Summary cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        {(analyticsViewMode === 'monthly'
+          ? [
+            { label: 'Monthly Collected', amount: overview.monthlyCollected, tone: 'green', icon: FiTrendingUp, sub: selectedMonth ? `Month: ${selectedMonth}` : 'Current month' },
+            { label: 'Pending Payments', amount: overview.pendingPayments, tone: 'blue', icon: FiClock, sub: `Expected: LKR ${(overview.totalMRR || 0).toLocaleString()}` },
+            { label: 'Overdue Payments', amount: overview.overduePayments, tone: 'red', icon: FiAlertTriangle, sub: `${overview.overdueCount || 0} overdue subscription${overview.overdueCount === 1 ? '' : 's'}`, alert: (overview.overdueCount || 0) > 0 },
+            { label: 'Total Collected', amount: overview.totalCollected, tone: 'navy', icon: FiCheckCircle, sub: 'All-time revenue' },
+          ]
+          : [
+            { label: 'Monthly MRR', amount: overview.totalMRR, tone: 'blue', icon: FiRepeat, sub: 'Monthly recurring revenue' },
+            { label: 'Total Overdue', amount: overview.totalOverdue, tone: 'red', icon: FiAlertTriangle, sub: `${overview.overdueCount || 0} overdue subscription${overview.overdueCount === 1 ? '' : 's'}`, alert: (overview.overdueCount || 0) > 0 },
+            { label: 'Total Collected', amount: overview.totalCollected, tone: 'green', icon: FiTrendingUp, sub: 'All-time income' },
+            { label: 'Active Subscriptions', count: overview.activeCount, tone: 'navy', icon: FiActivity, sub: 'Active contracts' },
+          ]
+        ).map((card) => <SummaryCard key={card.label} {...card} />)}
       </div>
 
       {/* Client Payment Summaries — Premium Redesign */}
