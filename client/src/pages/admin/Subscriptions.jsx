@@ -83,6 +83,19 @@ function RowSendMenu({ sub }) {
   const menuRef = useRef(null)
   const client = sub.client || {}
 
+  // Place the menu under the button (or above it when there is no room below)
+  const placeMenu = () => {
+    const r = btnRef.current?.getBoundingClientRect()
+    if (!r) return false
+    if (r.bottom < 0 || r.top > window.innerHeight) return false
+    const width = 224
+    const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8))
+    const below = r.bottom + 6
+    const top = below + 210 > window.innerHeight ? Math.max(8, r.top - 6 - 200) : below
+    setPos({ top, left })
+    return true
+  }
+
   useEffect(() => {
     if (!open) return
     const close = (e) => {
@@ -90,7 +103,8 @@ function RowSendMenu({ sub }) {
       if (e.type === 'mousedown' && (menuRef.current?.contains(e.target) || btnRef.current?.contains(e.target))) return
       setOpen(false)
     }
-    const onScroll = () => setOpen(false)
+    // Follow the button while the page scrolls; close once it leaves the screen
+    const onScroll = () => { if (!placeMenu()) setOpen(false) }
     document.addEventListener('mousedown', close)
     document.addEventListener('keydown', close)
     window.addEventListener('scroll', onScroll, true)
@@ -104,14 +118,7 @@ function RowSendMenu({ sub }) {
   }, [open])
 
   const toggle = () => {
-    if (!open && btnRef.current) {
-      const r = btnRef.current.getBoundingClientRect()
-      const width = 224
-      const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8))
-      const below = r.bottom + 6
-      const top = below + 210 > window.innerHeight ? Math.max(8, r.top - 6 - 200) : below
-      setPos({ top, left })
-    }
+    if (!open) placeMenu()
     setOpen((o) => !o)
   }
 
