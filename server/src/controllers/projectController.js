@@ -15,6 +15,7 @@ const {
 } = require('../utils/projectInvoiceSync');
 const { isTopManagerOrAdmin } = require('../utils/userPermissions');
 const { getManagerScope } = require('../utils/managerScope');
+const { uploadedFileUrl } = require('../utils/uploadedFileUrl');
 
 const POPULATE = [
   { path: 'client', select: 'name email avatar phone' },
@@ -464,7 +465,7 @@ exports.uploadDocument = async (req, res, next) => {
 
     project.documents.push({
       name: req.body.name || req.file.originalname,
-      url: `/uploads/documents/${req.file.filename}`,
+      url: uploadedFileUrl(req.file, 'documents'),
       fileType: req.file.mimetype,
       uploadedBy: req.user._id,
       uploadedByName: req.user.name,
