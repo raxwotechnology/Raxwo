@@ -9,6 +9,18 @@ const { sanitizeWorkLogTasks } = require('../utils/workLogSanitize');
 const { isTopManagerOrAdmin } = require('../utils/userPermissions');
 const { getManagerScope } = require('../utils/managerScope');
 const path = require('path');
+const { safeHttpUrl } = require('../utils/safeQuery');
+
+/** Managers who are not top managers may only act on logs of employees in their scope. */
+async function logsOutsideScope(user, logs) {
+  if (isTopManagerOrAdmin(user)) return [];
+  const scope = await getManagerScope(user);
+  const allowed = new Set(scope.employeeIds.map(String));
+  return logs.filter((l) => !allowed.has(String(l.employee?._id || l.employee)));
+}
+
+/** Portal path for an employee's own work-log page (developer / designer / marketing / manager). */
+const workLogLinkFor = (role) => `/${['developer', 'designer', 'marketing', 'manager'].includes(role) ? role : 'developer'}/work-logs`;
 
 exports.submitWorkLog = async (req, res, next) => {
   try {
@@ -35,11 +47,22 @@ exports.submitWorkLog = async (req, res, next) => {
     if (typeof projectLinks === 'string') {
       try { parsedLinks = JSON.parse(projectLinks); } catch { parsedLinks = []; }
     }
+    // Keep only real http(s) links (a "javascript:" link would run code when a reviewer clicks it)
+    parsedLinks = (Array.isArray(parsedLinks) ? parsedLinks : [])
+      .map((l) => ({ url: safeHttpUrl(l?.url), label: String(l?.label || '').trim().slice(0, 80) }))
+      .filter((l) => l.url)
+      .slice(0, 10);
 
     const totalHours = parsedTasks.reduce((acc, task) => acc + Number(task.hours || 0), 0);
 
     const logDate = date ? new Date(date) : new Date();
+    if (Number.isNaN(logDate.getTime())) {
+      return res.status(400).json({ success: false, message: 'Invalid date.' });
+    }
     logDate.setHours(0, 0, 0, 0);
+    if (logDate.getTime() > Date.now() + 86400000) {
+      return res.status(400).json({ success: false, message: 'You cannot submit a work log for a future date.' });
+    }
 
     const existingLog = await WorkLog.findOne({
       employee: employee._id,
@@ -77,15 +100,15 @@ exports.submitWorkLog = async (req, res, next) => {
       approvalStatus: 'pending',
     });
 
-    // Notify managers (in-app)
-    const managers = await User.find({ role: { $in: ['manager', 'admin'] }, isActive: true }).select('email').limit(5);
+    // Notify managers and admins (in-app)
+    const managers = await User.find({ role: { $in: ['manager', 'admin'] }, isActive: true }).select('email role').limit(50);
     for (const mgr of managers.filter((m) => m._id)) {
       await createNotification({
         recipient: mgr._id,
         title: 'New Work Log',
         message: `${req.user.name} submitted a work log for ${logDate.toLocaleDateString('en-LK')}`,
         type: 'system',
-        link: '/manager/work-logs',
+        link: `/${mgr.role === 'admin' ? 'admin' : 'manager'}/work-logs`,
       }).catch(() => {});
     }
 
@@ -178,8 +201,11 @@ exports.addComment = async (req, res, next) => {
     const { comment } = req.body;
     if (!comment) return res.status(400).json({ success: false, message: 'Comment is required' });
 
-    const workLog = await WorkLog.findById(req.params.id).populate('employee');
+    const workLog = await WorkLog.findById(req.params.id).populate({ path: 'employee', populate: { path: 'userId', select: 'role' } });
     if (!workLog) return res.status(404).json({ success: false, message: 'WorkLog not found' });
+    if ((await logsOutsideScope(req.user, [workLog])).length) {
+      return res.status(403).json({ success: false, message: 'You can only comment on work logs of your team.' });
+    }
 
     workLog.comments.push({
       user: req.user._id,
@@ -190,11 +216,11 @@ exports.addComment = async (req, res, next) => {
 
     if (workLog.employee?.userId) {
       await createNotification({
-        recipient: workLog.employee.userId,
+        recipient: workLog.employee.userId._id || workLog.employee.userId,
         title: 'New Comment on Work Log',
         message: `${req.user.name} commented on your daily work log for ${new Date(workLog.date).toLocaleDateString()}.`,
         type: 'system',
-        link: `/${req.user.role === 'admin' ? 'developer' : 'developer'}/work-logs`
+        link: workLogLinkFor(workLog.employee.userId.role)
       }).catch(() => {});
     }
 
@@ -205,8 +231,15 @@ exports.addComment = async (req, res, next) => {
 exports.updateStatus = async (req, res, next) => {
   try {
     const { status } = req.body;
+    if (!['submitted', 'flagged', 'reviewed'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Invalid status' });
+    }
+    const existing = await WorkLog.findById(req.params.id).select('employee');
+    if (!existing) return res.status(404).json({ success: false, message: 'WorkLog not found' });
+    if ((await logsOutsideScope(req.user, [existing])).length) {
+      return res.status(403).json({ success: false, message: 'You can only update work logs of your team.' });
+    }
     const workLog = await WorkLog.findByIdAndUpdate(req.params.id, { status }, { new: true });
-    if (!workLog) return res.status(404).json({ success: false, message: 'WorkLog not found' });
     res.json({ success: true, workLog });
   } catch (err) { next(err); }
 };
@@ -244,13 +277,13 @@ exports.approveWorkLog = async (req, res, next) => {
     if (!workLog) return res.status(404).json({ success: false, message: 'WorkLog not found' });
 
     if (workLog.employee?.userId) {
-      const empUser = await User.findById(workLog.employee.userId._id || workLog.employee.userId).select('email name');
+      const empUser = await User.findById(workLog.employee.userId._id || workLog.employee.userId).select('email name role');
       await createNotification({
         recipient: workLog.employee.userId._id || workLog.employee.userId,
         title: `Work Log ${approvalStatus === 'approved' ? 'Approved ✅' : 'Rejected ❌'}`,
         message: `Your work log for ${new Date(workLog.date).toLocaleDateString()} has been ${approvalStatus}${approvalNote ? ': ' + approvalNote : '.'}`,
         type: 'system',
-        link: '/developer/work-logs'
+        link: workLogLinkFor(empUser?.role)
       }).catch(() => {});
       // Send email
       if (approvalStatus === 'approved' && empUser?.email) {
@@ -273,7 +306,14 @@ exports.bulkApproveWorkLogs = async (req, res, next) => {
     }
 
     const updatedLogs = await WorkLog.find({ _id: { $in: logIds } })
-      .populate({ path: 'employee', populate: { path: 'userId', select: 'name email' } });
+      .populate({ path: 'employee', populate: { path: 'userId', select: 'name email role' } });
+    if (!updatedLogs.length) {
+      return res.status(404).json({ success: false, message: 'None of the selected work logs were found.' });
+    }
+    const outside = await logsOutsideScope(req.user, updatedLogs);
+    if (outside.length) {
+      return res.status(403).json({ success: false, message: `${outside.length} of the selected work logs belong to employees outside your team.` });
+    }
 
     const now = new Date();
     await WorkLog.updateMany(
@@ -299,7 +339,7 @@ exports.bulkApproveWorkLogs = async (req, res, next) => {
           title: `Work Log ${approvalStatus === 'approved' ? 'Approved ✅' : 'Rejected ❌'}`,
           message: `Your work log for ${new Date(workLog.date).toLocaleDateString()} has been ${approvalStatus}${approvalNote ? ': ' + approvalNote : '.'}`,
           type: 'system',
-          link: '/developer/work-logs'
+          link: workLogLinkFor(empUser?.role)
         }).catch(() => {});
 
         if (approvalStatus === 'approved' && empUser?.email) {
@@ -311,8 +351,8 @@ exports.bulkApproveWorkLogs = async (req, res, next) => {
 
     res.json({
       success: true,
-      count: logIds.length,
-      message: `Successfully ${approvalStatus === 'approved' ? 'approved' : 'rejected'} ${logIds.length} work log(s)`
+      count: updatedLogs.length,
+      message: `Successfully ${approvalStatus === 'approved' ? 'approved' : 'rejected'} ${updatedLogs.length} work log(s)`
     });
   } catch (err) { next(err); }
 };

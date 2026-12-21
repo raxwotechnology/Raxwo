@@ -23,11 +23,12 @@ const upload = multer({
   storage,
   limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
-    const allowed = /jpeg|jpg|png|gif|webp|pdf|doc|docx|zip/;
-    const ext = allowed.test(path.extname(file.originalname).toLowerCase());
-    const mime = allowed.test(file.mimetype);
-    if (ext || mime) return cb(null, true);
-    cb(new Error('File type not allowed'));
+    // The file extension decides how the file is served back, so it must be on the list
+    // (checking only the browser's MIME type let e.g. .html files through).
+    const allowedExt = ['.jpeg', '.jpg', '.png', '.gif', '.webp', '.pdf', '.doc', '.docx', '.zip', '.xlsx', '.xls', '.csv', '.txt'];
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (allowedExt.includes(ext)) return cb(null, true);
+    cb(new Error('File type not allowed. Use images, PDF, Word, Excel, CSV, TXT or ZIP.'));
   }
 });
 
@@ -36,7 +37,17 @@ router.use(protect);
 // Employee routes — with file upload support
 router.post('/my',
   authorize('developer', 'designer', 'marketing', 'manager', 'admin'),
-  upload.fields([{ name: 'screenshots', maxCount: 5 }, { name: 'attachments', maxCount: 3 }]),
+  (req, res, next) => {
+    upload.fields([{ name: 'screenshots', maxCount: 5 }, { name: 'attachments', maxCount: 3 }])(req, res, (err) => {
+      if (err) {
+        const message = err.code === 'LIMIT_FILE_SIZE' ? 'Each file must be 10 MB or smaller.'
+          : err.code === 'LIMIT_UNEXPECTED_FILE' ? 'Too many files: up to 5 screenshots and 3 attachments.'
+          : err.message;
+        return res.status(400).json({ success: false, message });
+      }
+      next();
+    });
+  },
   workLogController.submitWorkLog
 );
 router.get('/my', authorize('developer', 'designer', 'marketing', 'manager', 'admin'), workLogController.getMyWorkLogs);

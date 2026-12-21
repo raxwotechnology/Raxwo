@@ -6,7 +6,8 @@ const auditLogSchema = new mongoose.Schema({
   userRole: { type: String, default: 'system' },
   action: {
     type: String,
-    enum: ['create', 'update', 'delete', 'view', 'login', 'logout', 'approve', 'reject', 'export', 'pay'],
+    // PAYROLL_ROLLBACK is written by payroll "paid → unpaid"; it was missing, so those logs were silently lost
+    enum: ['create', 'update', 'delete', 'view', 'login', 'logout', 'approve', 'reject', 'export', 'pay', 'PAYROLL_ROLLBACK'],
     required: true
   },
   module: {
@@ -14,7 +15,7 @@ const auditLogSchema = new mongoose.Schema({
     enum: ['employees', 'payroll', 'leaves', 'attendance', 'projects', 'invoices',
            'clients', 'subscriptions', 'recruitment', 'letters', 'financial',
            'services', 'portfolio', 'rewards', 'settings', 'auth', 'quotations',
-           'branches', 'performance', 'analytics', 'exports', 'loans'],
+           'branches', 'performance', 'analytics', 'exports', 'loans', 'agreements'],
     required: true
   },
   entityId: { type: String, default: '' },

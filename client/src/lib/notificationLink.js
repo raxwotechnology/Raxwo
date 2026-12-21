@@ -12,19 +12,22 @@ export function resolveNotificationLink(link, role, id) {
     if (link.includes('/messages')) return '/messages'
     if (link.includes('/notifications')) return id ? `/notifications/${id}` : '/notifications'
     if (link.includes('/booking') || link.includes('/meetings')) return '/meetings'
-    if (link.startsWith('/admin')) return '/my-dashboard'
+    if (link.startsWith('/admin') || link.includes('/signature-requests') || link.includes('/letters')) return '/my-dashboard'
     return link
   }
 
-  // If link starts with /admin but role is non-admin staff (manager, developer, designer, marketing)
-  if (link.startsWith('/admin') && role !== 'admin') {
-    const subPath = link.replace(/^\/admin/, '')
+  // Links written for another portal (/admin, /manager, /developer, /employee …) open the same page
+  // in this user's own portal, e.g. a designer opening "/developer/work-logs" goes to "/designer/work-logs".
+  const portal = link.match(/^\/(admin|manager|developer|designer|marketing|employee)(?=\/|$)/)
+  if (portal && portal[1] !== role) {
+    const subPath = link.slice(portal[0].length)
     if (!subPath || subPath === '/') return `/${role}`
     return `/${role}${subPath}`
   }
 
-  if (link === '/messages') {
-    return `/${role}/messages`
+  // Bare staff page links ("/messages", "/signature-requests", "/letters", "/work-logs")
+  if (/^\/(messages|signature-requests|letters|work-logs|meetings)(\/|$|\?)/.test(link)) {
+    return `/${role}${link}`
   }
 
   if (link === '/notifications') {

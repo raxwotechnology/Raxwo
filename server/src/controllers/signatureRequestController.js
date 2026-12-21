@@ -13,6 +13,35 @@ const { isTopManagerOrAdmin } = require('../utils/userPermissions');
 const { getManagerScope } = require('../utils/managerScope');
 const path = require('path');
 const fs = require('fs');
+const { containsRegex, startOfDay, endOfDay, escapeHtml } = require('../utils/safeQuery');
+
+/** Only these roles can review, sign, reject and delete requests (matches the route guards). */
+const MANAGEMENT_ROLES = ['admin', 'owner', 'manager'];
+const isManagementUser = (user) => MANAGEMENT_ROLES.includes(String(user?.role || '').toLowerCase());
+
+/**
+ * Can this user see this request? Management sees everything in its scope; everyone else only
+ * requests they made, or that were raised for them (as employee or client).
+ */
+async function canAccessRequest(user, sigReq) {
+  if (!user || !sigReq) return false;
+  const uid = String(user._id);
+  if (String(sigReq.requester?._id || sigReq.requester) === uid) return true;
+  if (isManagementUser(user)) {
+    if (user.role !== 'manager' || isTopManagerOrAdmin(user)) return true;
+    if (sigReq.recipientType === 'client') return false;
+    const scope = await getManagerScope(user);
+    const inScope = (ids, v) => (ids || []).some((x) => String(x) === String(v?._id || v));
+    return inScope(scope.userIds, sigReq.requester) || inScope(scope.employeeIds, sigReq.employeeId);
+  }
+  if (user.role === 'client') {
+    const prof = await ClientProfile.findOne({ userId: user._id }).select('_id').lean();
+    return Boolean((prof && String(sigReq.clientId?._id || sigReq.clientId) === String(prof._id))
+      || (sigReq.clientEmail && user.email && sigReq.clientEmail.toLowerCase() === user.email.toLowerCase()));
+  }
+  const emp = await Employee.findOne({ userId: user._id }).select('_id').lean();
+  return Boolean(emp && String(sigReq.employeeId?._id || sigReq.employeeId) === String(emp._id));
+}
 
 // Helper to send email to user
 async function sendNotificationEmail(toEmail, subject, textContent, htmlContent, category = 'system') {
@@ -28,6 +57,14 @@ async function sendNotificationEmail(toEmail, subject, textContent, htmlContent,
   } catch (err) {
     console.error('[SignatureRequest Email Error]:', err.message);
   }
+}
+
+/** When an admin raised the request for an employee, tell the employee too (not only the requester). */
+async function notifyEmployeeIfDifferent(sigReq, title, message) {
+  if (!sigReq.employeeId) return;
+  const emp = await Employee.findById(sigReq.employeeId).select('userId').lean();
+  if (!emp?.userId || String(emp.userId) === String(sigReq.requester)) return;
+  await createNotification({ recipient: emp.userId, title, message, type: 'system', link: '/signature-requests' }).catch(() => {});
 }
 
 // 1. Create a new Signature Request (System / General, Client, or Employee)
@@ -110,7 +147,7 @@ exports.createRequest = async (req, res, next) => {
         title: `Signature Requested (${sigReq.requestRef})`,
         message: `${empName} requested signature/seal for "${sigReq.title}". Reason: ${sigReq.reason}`,
         type: 'system',
-        link: '/signature-requests'
+        link: '/admin/signature-requests'
       });
 
       // Email notification — non-blocking (fire and forget)
@@ -118,14 +155,14 @@ exports.createRequest = async (req, res, next) => {
         const html = `
           <div style="font-family: Arial, sans-serif; padding: 20px; color: #1e293b;">
             <h2 style="color: #2563eb;">New Document Signature Request</h2>
-            <p><strong>Employee:</strong> ${empName} (${empType})</p>
-            <p><strong>Document Ref:</strong> ${sigReq.requestRef}</p>
-            <p><strong>Title:</strong> ${sigReq.title}</p>
-            <p><strong>Category:</strong> ${sigReq.documentType}</p>
-            <p><strong>Reason:</strong> ${sigReq.reason}</p>
+            <p><strong>Employee:</strong> ${escapeHtml(empName)} (${escapeHtml(empType)})</p>
+            <p><strong>Document Ref:</strong> ${escapeHtml(sigReq.requestRef)}</p>
+            <p><strong>Title:</strong> ${escapeHtml(sigReq.title)}</p>
+            <p><strong>Category:</strong> ${escapeHtml(sigReq.documentType)}</p>
+            <p><strong>Reason:</strong> ${escapeHtml(sigReq.reason)}</p>
             <p><strong>Urgency:</strong> <span style="color: ${sigReq.urgency === 'urgent' ? '#dc2626' : '#2563eb'}; font-weight: bold;">${sigReq.urgency.toUpperCase()}</span></p>
             <br/>
-            <a href="${process.env.APP_URL || 'http://localhost:5173'}/signature-requests" 
+            <a href="${process.env.APP_URL || 'http://localhost:5173'}/admin/signature-requests" 
                style="background-color: #2563eb; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; display: inline-block;">
                Review &amp; Sign Document
             </a>
@@ -316,9 +353,7 @@ async function syncExternalSignatureRequests() {
 exports.getRequests = async (req, res, next) => {
   try {
     const { status, documentType, urgency, employeeId, clientId, recipientType, signedBy, search, startDate, endDate } = req.query;
-    const userRole = String(req.user?.role || '').toLowerCase();
-    const STAFF_ROLES = ['admin', 'owner', 'manager', 'developer', 'marketing', 'designer', 'hr', 'director', 'superadmin'];
-    const isManagement = STAFF_ROLES.includes(userRole) || userRole !== 'client';
+    const isManagement = isManagementUser(req.user);
 
     const query = {};
 
@@ -356,14 +391,16 @@ exports.getRequests = async (req, res, next) => {
     if (documentType) query.documentType = documentType;
     if (urgency) query.urgency = urgency;
 
-    if (startDate || endDate) {
+    const from = startOfDay(startDate);
+    const to = endOfDay(endDate);
+    if (from || to) {
       query.createdAt = {};
-      if (startDate) query.createdAt.$gte = new Date(startDate);
-      if (endDate) query.createdAt.$lte = new Date(endDate);
+      if (from) query.createdAt.$gte = from;
+      if (to) query.createdAt.$lte = to;
     }
 
-    if (search && search.trim()) {
-      const regex = new RegExp(search.trim(), 'i');
+    const regex = containsRegex(search);
+    if (regex) {
       const searchConditions = [
         { title: regex },
         { reason: regex },
@@ -414,6 +451,9 @@ exports.getRequestById = async (req, res, next) => {
     if (!sigReq) {
       return res.status(404).json({ success: false, message: 'Signature request not found' });
     }
+    if (!(await canAccessRequest(req.user, sigReq))) {
+      return res.status(403).json({ success: false, message: 'You do not have access to this request' });
+    }
 
     const reqObj = sigReq.toObject ? sigReq.toObject() : sigReq;
     if (reqObj.originalDocUrl) reqObj.originalDocUrl = repairUploadUrl(reqObj.originalDocUrl);
@@ -434,6 +474,12 @@ exports.signAndFinalize = async (req, res, next) => {
     const sigReq = await SignatureRequest.findById(id);
     if (!sigReq) {
       return res.status(404).json({ success: false, message: 'Signature request not found' });
+    }
+    if (!(await canAccessRequest(req.user, sigReq))) {
+      return res.status(403).json({ success: false, message: 'This request is outside your team' });
+    }
+    if (sigReq.status === 'rejected') {
+      return res.status(400).json({ success: false, message: 'This request was declined. Ask the employee to submit a new one.' });
     }
 
     let finalSignedUrl = signedDocUrl;
@@ -471,6 +517,7 @@ exports.signAndFinalize = async (req, res, next) => {
       type: 'system',
       link: '/signature-requests'
     });
+    await notifyEmployeeIfDifferent(sigReq, 'Document Signed & Sealed!', notifMsg);
 
     // Send Email to Employee
     if (sigReq.employeeEmail) {
@@ -478,8 +525,8 @@ exports.signAndFinalize = async (req, res, next) => {
       const html = `
         <div style="font-family: Arial, sans-serif; padding: 20px; color: #1e293b;">
           <h2 style="color: #16a34a;">Your Document has been Signed & Sealed!</h2>
-          <p>Dear <strong>${sigReq.employeeName}</strong>,</p>
-          <p>Your document request <strong>"${sigReq.title}"</strong> (${sigReq.requestRef}) has been processed and officially signed by <strong>${req.user.name}</strong> (${req.user.role}).</p>
+          <p>Dear <strong>${escapeHtml(sigReq.employeeName)}</strong>,</p>
+          <p>Your document request <strong>"${escapeHtml(sigReq.title)}"</strong> (${escapeHtml(sigReq.requestRef)}) has been processed and officially signed by <strong>${escapeHtml(req.user.name)}</strong> (${escapeHtml(req.user.role)}).</p>
           <br/>
           <a href="${downloadLink}" 
              style="background-color: #16a34a; color: #ffffff; padding: 12px 24px; text-decoration: none; border-radius: 6px; display: inline-block;">
@@ -506,6 +553,12 @@ exports.rejectRequest = async (req, res, next) => {
     if (!sigReq) {
       return res.status(404).json({ success: false, message: 'Signature request not found' });
     }
+    if (!(await canAccessRequest(req.user, sigReq))) {
+      return res.status(403).json({ success: false, message: 'This request is outside your team' });
+    }
+    if (sigReq.status !== 'pending') {
+      return res.status(400).json({ success: false, message: `This request is already ${sigReq.status}.` });
+    }
 
     sigReq.status = 'rejected';
     sigReq.rejectionReason = rejectionReason || 'Request declined by administrator.';
@@ -525,14 +578,15 @@ exports.rejectRequest = async (req, res, next) => {
       type: 'system',
       link: '/signature-requests'
     });
+    await notifyEmployeeIfDifferent(sigReq, 'Signature Request Declined', notifMsg);
 
     if (sigReq.employeeEmail) {
       const html = `
         <div style="font-family: Arial, sans-serif; padding: 20px; color: #1e293b;">
           <h2 style="color: #dc2626;">Signature Request Declined</h2>
-          <p>Dear <strong>${sigReq.employeeName}</strong>,</p>
-          <p>Your document request <strong>"${sigReq.title}"</strong> (${sigReq.requestRef}) was reviewed and declined by <strong>${req.user.name}</strong>.</p>
-          <p><strong>Reason:</strong> ${sigReq.rejectionReason}</p>
+          <p>Dear <strong>${escapeHtml(sigReq.employeeName)}</strong>,</p>
+          <p>Your document request <strong>"${escapeHtml(sigReq.title)}"</strong> (${escapeHtml(sigReq.requestRef)}) was reviewed and declined by <strong>${escapeHtml(req.user.name)}</strong>.</p>
+          <p><strong>Reason:</strong> ${escapeHtml(sigReq.rejectionReason)}</p>
         </div>
       `;
       sendNotificationEmail(sigReq.employeeEmail, `[Signature Request Declined] ${sigReq.title}`, notifMsg, html);
@@ -547,6 +601,9 @@ exports.rejectRequest = async (req, res, next) => {
 // 6. Get Saved Signature & Seal Stamps for Logged-in Admin / Owner
 exports.getSavedStamps = async (req, res, next) => {
   try {
+    if (!isManagementUser(req.user)) {
+      return res.status(403).json({ success: false, message: 'Only admins and managers can use saved signatures and seals' });
+    }
     const user = await User.findById(req.user._id).select('signatureUrl sealUrl');
     const settings = await SiteSetting.findOne().lean();
 
@@ -594,11 +651,10 @@ exports.saveStamps = async (req, res, next) => {
 // 8. Get all Saved Stamps List for Logged-in Admin / Owner
 exports.getSavedStampsList = async (req, res, next) => {
   try {
-    const userRole = String(req.user?.role || '').toLowerCase();
-    const STAFF_ROLES = ['admin', 'owner', 'manager', 'developer', 'marketing', 'designer', 'hr', 'director', 'superadmin'];
-    const isManagement = STAFF_ROLES.includes(userRole) || userRole !== 'client';
-
-    const query = isManagement ? {} : { user: req.user._id };
+    if (!isManagementUser(req.user)) {
+      return res.status(403).json({ success: false, message: 'Only admins and managers can use saved signatures and seals' });
+    }
+    const query = {};
 
     const stamps = await SavedStamp.find(query)
       .sort({ isDefault: -1, createdAt: -1 })
@@ -765,6 +821,9 @@ exports.deleteRequest = async (req, res, next) => {
     if (!sigReq) {
       return res.status(404).json({ success: false, message: 'Signature request not found' });
     }
+    if (!(await canAccessRequest(req.user, sigReq))) {
+      return res.status(403).json({ success: false, message: 'This request is outside your team' });
+    }
 
     // Delete associated files from disk
     tryDeleteFile(sigReq.originalDocUrl);
@@ -789,7 +848,7 @@ exports.updateRequest = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Signature request not found' });
     }
 
-    const isManagement = ['admin', 'owner', 'manager'].includes(req.user.role);
+    const isManagement = isManagementUser(req.user) && (await canAccessRequest(req.user, sigReq));
     const isOwner = sigReq.requester.toString() === req.user._id.toString();
 
     if (!isManagement && !isOwner) {

@@ -111,7 +111,7 @@ const sendLoggedMail = async (options, moduleName = 'system') => {
         status: 'failed',
         error: result.reason || 'SMTP not configured'
       }).catch(() => {});
-      return;
+      return { sent: false, error: result.reason || 'SMTP not configured' };
     }
     await EmailLog.create({
       recipientEmail: options.to,
@@ -120,6 +120,7 @@ const sendLoggedMail = async (options, moduleName = 'system') => {
       status: 'sent'
     }).catch(() => {});
     console.log(`[Email] ✅ Sent successfully to ${options.to}`);
+    return { sent: true };
   } catch (error) {
     console.error(`[Email] ❌ FAILED to send "${options.subject}" to ${options.to}:`, error?.message);
     await EmailLog.create({
@@ -129,6 +130,7 @@ const sendLoggedMail = async (options, moduleName = 'system') => {
       status: 'failed',
       error: error?.message || 'Unknown error'
     }).catch(() => {});
+    return { sent: false, error: error?.message || 'Unknown error' };
   }
 };
 
