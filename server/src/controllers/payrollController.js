@@ -577,10 +577,16 @@ exports.markPaid = async (req, res, next) => {
       updatePayload.chequeNumber = '';
     }
 
-    const payroll = await Payroll.findByIdAndUpdate(req.params.id, updatePayload, { new: true })
+    // Only update if not already paid: paying twice would add a second salary expense,
+    // deduct the bank account again and re-send the payslip.
+    const payroll = await Payroll.findOneAndUpdate({ _id: req.params.id, status: { $ne: 'paid' } }, updatePayload, { new: true })
       .populate({ path: 'employee', populate: { path: 'userId', select: '_id name email phone' } })
       .populate('bankAccount', 'bankName accountNumber branchName');
-    if (!payroll) return res.status(404).json({ success: false, message: 'Payroll not found' });
+    if (!payroll) {
+      const exists = await Payroll.exists({ _id: req.params.id });
+      if (exists) return res.status(400).json({ success: false, message: 'This salary is already marked as paid' });
+      return res.status(404).json({ success: false, message: 'Payroll not found' });
+    }
 
     await createNotification({
       recipient: payroll.employee?.userId?._id,
