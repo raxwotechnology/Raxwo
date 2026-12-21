@@ -27,6 +27,9 @@ const chequeSchema = new mongoose.Schema({
   ledgerPosted: { type: Boolean, default: false },
   ledgerPostedAt: Date,
   ledgerPostedStatus: { type: String, default: '' },
+  // Set when another module created this cheque and already moved the money
+  // (payroll, advance, petty cash). Its amount/status/bank are changed from that module.
+  managedBy: { type: String, enum: ['', 'payroll', 'advance', 'petty_cash'], default: '' },
 }, { timestamps: true });
 
 chequeSchema.pre('validate', function normalizeDirection() {

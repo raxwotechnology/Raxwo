@@ -710,6 +710,7 @@ exports.markPaid = async (req, res, next) => {
         await Cheque.create({
           direction: 'issued',
           source: 'payroll',
+          managedBy: 'payroll',
           status: 'cleared',
           amount: payroll.netSalary || 0,
           currency: 'LKR',
