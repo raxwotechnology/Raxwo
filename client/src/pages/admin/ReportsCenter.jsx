@@ -321,8 +321,8 @@ export default function ReportsCenter() {
       {/* Header */}
       <div className="page-header">
         <div>
-          <h1 className="page-title">Reports &amp; Analytics</h1>
-          <p className="page-subtitle">Analyse every part of the business and download any report as PDF, Excel or CSV.</p>
+          <h1 className="page-title">Export Center</h1>
+          <p className="page-subtitle">Reports and analytics for every part of the business — download any report as PDF, Excel or CSV.</p>
         </div>
         <DownloadMenu label="Full business report" busy={busy === 'full'} onPick={downloadFull} title="Every report for the selected period in one file" />
       </div>

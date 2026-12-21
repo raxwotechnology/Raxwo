@@ -64,7 +64,7 @@ const adminNav = [
     { to: '/admin/bank-management', label: 'Bank Management', icon: FiBarChart2 },
     { to: '/admin/bank-transactions', label: 'Bank Transactions', icon: FiClipboard },
     { to: '/admin/income-tax', label: 'Income Tax', icon: FiDollarSign },
-    { to: '/admin/exports', label: 'Reports & Analytics', icon: FiBarChart2 },
+    { to: '/admin/exports', label: 'Export Center', icon: FiDownload },
   ]},
   { group: 'System', items: [
     { to: '/admin/branches', label: 'Branch Management', icon: FiMapPin },
