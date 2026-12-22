@@ -229,8 +229,8 @@ export default function AdminQuotations() {
       const htmlStr = typeof res.data === 'string' ? res.data : await res.data.text();
       const fname = `${quotationNo || viewing?.quotationNo || 'quotation'}.pdf`;
       toast.loading('Generating PDF...', { id: 'pdf-toast' });
-      await htmlStringToPdfDownload(htmlStr, fname, { format: paperSize });
-      toast.success('PDF downloaded', { id: 'pdf-toast' });
+      // The preview panel's paper size is the dialog's starting choice
+      if (await htmlStringToPdfDownload(htmlStr, fname, { format: paperSize })) toast.success('PDF downloaded', { id: 'pdf-toast' });
     } catch (err) {
       console.error(err);
       toast.error('PDF download failed', { id: 'pdf-toast' });

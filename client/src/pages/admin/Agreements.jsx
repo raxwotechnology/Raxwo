@@ -341,8 +341,7 @@ export default function Agreements() {
   const handlePdfAgreement = async (agr) => {
     try {
       const s = await fetchFreshSiteSettings()
-      await downloadAgreementPdf(buildPrintOptsWithSite(s, agr, agr.content), agr.agreementNo || 'agreement')
-      toast.success('PDF downloaded')
+      if (await downloadAgreementPdf(buildPrintOptsWithSite(s, agr, agr.content), agr.agreementNo || 'agreement')) toast.success('PDF downloaded')
     } catch {
       toast.error('PDF export failed')
     }
@@ -886,8 +885,7 @@ export default function Agreements() {
                             onClick={async () => {
                               try {
                                 const s = await fetchFreshSiteSettings()
-                                await downloadAgreementPdf(buildPrintOptsWithSite(s, editing, editorContent), editing?.agreementNo || 'agreement')
-                                toast.success('PDF downloaded')
+                                if (await downloadAgreementPdf(buildPrintOptsWithSite(s, editing, editorContent), editing?.agreementNo || 'agreement')) toast.success('PDF downloaded')
                               } catch {
                                 toast.error('PDF failed')
                               }

@@ -465,8 +465,7 @@ export default function AdminPayroll() {
 
   const handleDownloadSlip = async (p) => {
     try {
-      await downloadPayslipPdf(p, siteSettings || {}, signatoryOptsForPayroll(p))
-      toast.success('Payslip PDF downloaded')
+      if (await downloadPayslipPdf(p, siteSettings || {}, signatoryOptsForPayroll(p))) toast.success('Payslip PDF downloaded')
     } catch {
       toast.error('PDF export failed')
     }

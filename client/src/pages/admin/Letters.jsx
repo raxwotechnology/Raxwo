@@ -410,8 +410,7 @@ export default function AdminLetters() {
 
   const handlePdf = async (letter) => {
     try {
-      await downloadLetterPdf(printOpts(letter, sigsForOutput(letter)), letter.letterRef || 'letter')
-      toast.success('PDF downloaded')
+      if (await downloadLetterPdf(printOpts(letter, sigsForOutput(letter)), letter.letterRef || 'letter')) toast.success('PDF downloaded')
     } catch {
       toast.error('PDF export failed')
     }

@@ -2,7 +2,7 @@ import React, { useState, useMemo, useRef } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { motion, AnimatePresence } from 'framer-motion';
 import html2canvas from 'html2canvas';
-import { jsPDF } from 'jspdf';
+import { canvasToPdfDownload } from '../../lib/pdfGenerator';
 import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
 import {
@@ -280,25 +280,7 @@ export default function SocialAnalytics() {
     setIsExportingPDF(true);
     try {
       const canvas = await html2canvas(dashboardRef.current, { scale: 1.5, useCORS: true });
-      const imgData = canvas.toDataURL('image/png');
-      const pdf = new jsPDF('p', 'mm', 'a4');
-      const pdfWidth = pdf.internal.pageSize.getWidth();
-      const pdfHeight = (canvas.height * pdfWidth) / canvas.width;
-
-      let heightLeft = pdfHeight;
-      let position = 0;
-
-      pdf.addImage(imgData, 'PNG', 0, position, pdfWidth, pdfHeight);
-      heightLeft -= pdf.internal.pageSize.getHeight();
-
-      while (heightLeft >= 0) {
-        position = heightLeft - pdfHeight;
-        pdf.addPage();
-        pdf.addImage(imgData, 'PNG', 0, position, pdfWidth, pdfHeight);
-        heightLeft -= pdf.internal.pageSize.getHeight();
-      }
-
-      pdf.save(`Social_Analytics_${selectedPlatform}_${new Date().toISOString().split('T')[0]}.pdf`);
+      await canvasToPdfDownload(canvas, `Social_Analytics_${selectedPlatform}_${new Date().toISOString().split('T')[0]}.pdf`, { title: 'Social analytics report', margin: 6 });
     } catch (error) {
       console.error('Error generating PDF:', error);
     } finally {

@@ -43,8 +43,7 @@ export default function ClientQuotationView({ quotationId, onClose }) {
       const htmlStr = typeof res.data === 'string' ? res.data : await res.data.text()
       const fname = `${q?.quotationNo || 'quotation'}.pdf`
       toast.loading('Generating PDF...', { id: 'pdf-toast' })
-      await htmlStringToPdfDownload(htmlStr, fname)
-      toast.success('PDF downloaded', { id: 'pdf-toast' })
+      if (await htmlStringToPdfDownload(htmlStr, fname)) toast.success('PDF downloaded', { id: 'pdf-toast' })
     } catch {
       toast.error('Could not download PDF', { id: 'pdf-toast' })
     }

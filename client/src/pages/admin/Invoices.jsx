@@ -190,8 +190,7 @@ export default function AdminInvoices() {
       const htmlStr = typeof res.data === 'string' ? res.data : await res.data.text()
       const fname = `${invoiceNo || 'invoice'}.pdf`
       toast.loading('Generating PDF...', { id: 'pdf-toast' })
-      await htmlStringToPdfDownload(htmlStr, fname)
-      toast.success('PDF downloaded', { id: 'pdf-toast' })
+      if (await htmlStringToPdfDownload(htmlStr, fname)) toast.success('PDF downloaded', { id: 'pdf-toast' })
     } catch (err) {
       console.error(err)
       toast.error('PDF download failed', { id: 'pdf-toast' })

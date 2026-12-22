@@ -71,15 +71,9 @@ export default function AdminFinancial() {
       if (category) params.set('category', category)
       if (branchFilter) params.set('branch', branchFilter)
       const res = await api.get(`/finance/export?${params.toString()}`, { responseType: 'blob' })
-      const blob = new Blob([res.data], { type: res.headers['content-type'] })
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
-      a.download = `${dataset}.${format === 'excel' ? 'xlsx' : 'pdf'}`
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      URL.revokeObjectURL(a.href)
-      toast.success(`Exported ${format.toUpperCase()}`)
+      const { saveExportResponse } = await import('../../lib/pdfGenerator')
+      const saved = await saveExportResponse(res, `${dataset}.${format === 'excel' ? 'xlsx' : 'pdf'}`, { title: 'Financial report' })
+      if (saved) toast.success(`Exported ${format.toUpperCase()}`)
     } catch (e) {
       toast.error(e.response?.data?.message || 'Export failed')
     }

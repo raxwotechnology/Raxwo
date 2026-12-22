@@ -157,12 +157,9 @@ export default function FinanceEntries() {
       if (fromDate)       p.set('from', fromDate)
       if (toDate)         p.set('to', toDate)
       const res = await api.get(`/finance/export?${p}`, { responseType:'blob' })
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(new Blob([res.data], { type:res.headers['content-type'] }))
-      a.download = `finance_entries.${format==='excel'?'xlsx':'pdf'}`
-      document.body.appendChild(a); a.click(); a.remove()
-      URL.revokeObjectURL(a.href)
-      toast.success(`Exported ${format.toUpperCase()}`)
+      const { saveExportResponse } = await import('../../lib/pdfGenerator')
+      const saved = await saveExportResponse(res, `finance_entries.${format==='excel'?'xlsx':'pdf'}`, { title: 'Finance entries' })
+      if (saved) toast.success(`Exported ${format.toUpperCase()}`)
     } catch(e) { toast.error('Export failed') }
   }
 
