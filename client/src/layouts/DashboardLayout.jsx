@@ -177,6 +177,16 @@ export default function DashboardLayout({ role }) {
     staleTime: 15 * 1000,
   })
 
+  // New (unseen) client bookings — number shown next to the Bookings tab
+  const { data: unseenBookingData } = useQuery({
+    queryKey: ['bookings-unseen-count'],
+    queryFn: () => api.get('/bookings/unseen-count').then(r => r.data).catch(() => ({ count: 0 })),
+    enabled: user?.role === 'admin',
+    refetchInterval: 30000,
+    staleTime: 15 * 1000,
+  })
+  const navBadges = { '/admin/bookings': unseenBookingData?.count || 0 }
+
   const notifications = notifData?.notifications || []
   const unreadCount = notifications.filter(n => !n.read).length
 
@@ -305,6 +315,14 @@ export default function DashboardLayout({ role }) {
                     <>
                       <item.icon size={16} className={isActive ? 'text-white' : 'text-slate-500'} />
                       {item.label}
+                      {navBadges[item.to] > 0 && (
+                        <span
+                          className="ml-auto min-w-[20px] h-5 px-1.5 rounded-full bg-red-500 text-white text-[11px] font-bold flex items-center justify-center"
+                          title={`${navBadges[item.to]} new`}
+                        >
+                          {navBadges[item.to] > 99 ? '99+' : navBadges[item.to]}
+                        </span>
+                      )}
                     </>
                   )}
                 </NavLink>
