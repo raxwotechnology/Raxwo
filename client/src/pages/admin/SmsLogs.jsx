@@ -23,22 +23,16 @@ export default function SmsLogs() {
     queryFn: () => api.get('/sms/logs', { params: { status: statusFilter || undefined, module: moduleFilter || undefined, search: search.trim() || undefined } }).then(r => r.data)
   })
 
-  const { data: contactsData } = useQuery({
-    queryKey: ['message-contacts'],
-    queryFn: () => api.get('/messages/contacts').then(r => r.data),
-    enabled: showCompose
-  })
-  const employees = contactsData?.users?.filter(u => u.phone) || []
-
+  // SMS is for customers only — employees are contacted by email
   const { data: clientsData } = useQuery({
     queryKey: ['clients-list'],
     queryFn: () => api.get('/clients').then(r => r.data),
     enabled: showCompose
   })
-  const clients = clientsData?.clients?.filter(c => c.phone) || []
+  const clientPhone = (c) => c.phone || c.profile?.primaryPhone || c.profile?.secondaryPhone || ''
+  const clients = (clientsData?.clients || []).filter(c => clientPhone(c)).map(c => ({ ...c, phone: clientPhone(c) }))
 
   const allRecipients = [
-    ...employees.map(e => ({ name: e.name, phone: e.phone, type: 'Employee' })),
     ...clients.map(c => ({ name: c.profile?.companyName || c.name || c.phone, phone: c.phone, type: 'Client' }))
   ].filter(r => (r.name || '').toLowerCase().includes(recipientSearch.toLowerCase()) || String(r.phone || '').includes(recipientSearch))
 
@@ -196,9 +190,8 @@ export default function SmsLogs() {
             <div className="overflow-y-auto pr-2 space-y-4 flex-1">
               <div>
                 <div className="flex justify-between items-end mb-1">
-                  <label className="form-label mb-0">Recipients ({selectedRecipients.length} selected)</label>
+                  <label className="form-label mb-0">Customers ({selectedRecipients.length} selected)</label>
                   <div className="flex gap-2">
-                    <button type="button" onClick={() => setSelectedRecipients(employees.map(e => ({ name: e.name, phone: e.phone })))} className="text-xs font-semibold text-blue-600 hover:underline">All Employees</button>
                     <button type="button" onClick={() => setSelectedRecipients(clients.map(c => ({ name: c.profile?.companyName || c.name || c.phone, phone: c.phone })))} className="text-xs font-semibold text-blue-600 hover:underline">All Clients</button>
                     <button type="button" onClick={() => setSelectedRecipients([])} className="text-xs font-semibold text-red-600 hover:underline">Clear</button>
                   </div>
@@ -209,6 +202,9 @@ export default function SmsLogs() {
                     <input type="text" placeholder="Search to filter..." className="w-full text-sm pl-8 pr-2 py-1 outline-none" value={recipientSearch} onChange={e => setRecipientSearch(e.target.value)} />
                   </div>
                   <div className="overflow-y-auto flex-1 divide-y divide-slate-100">
+                    {allRecipients.length === 0 && (
+                      <p className="p-4 text-sm text-slate-500 text-center">No customers with a phone number found.</p>
+                    )}
                     {allRecipients.map(r => {
                       const isSelected = selectedRecipients.some(sr => sr.phone === r.phone);
                       return (

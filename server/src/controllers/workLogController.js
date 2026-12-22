@@ -109,6 +109,7 @@ exports.submitWorkLog = async (req, res, next) => {
         message: `${req.user.name} submitted a work log for ${logDate.toLocaleDateString('en-LK')}`,
         type: 'system',
         link: `/${mgr.role === 'admin' ? 'admin' : 'manager'}/work-logs`,
+        email: false, // work log email is sent below
       }).catch(() => {});
     }
 
@@ -283,7 +284,8 @@ exports.approveWorkLog = async (req, res, next) => {
         title: `Work Log ${approvalStatus === 'approved' ? 'Approved ✅' : 'Rejected ❌'}`,
         message: `Your work log for ${new Date(workLog.date).toLocaleDateString()} has been ${approvalStatus}${approvalNote ? ': ' + approvalNote : '.'}`,
         type: 'system',
-        link: workLogLinkFor(empUser?.role)
+        link: workLogLinkFor(empUser?.role),
+        email: false, // approval email is sent below
       }).catch(() => {});
       // Send email
       if (approvalStatus === 'approved' && empUser?.email) {
@@ -339,7 +341,8 @@ exports.bulkApproveWorkLogs = async (req, res, next) => {
           title: `Work Log ${approvalStatus === 'approved' ? 'Approved ✅' : 'Rejected ❌'}`,
           message: `Your work log for ${new Date(workLog.date).toLocaleDateString()} has been ${approvalStatus}${approvalNote ? ': ' + approvalNote : '.'}`,
           type: 'system',
-          link: workLogLinkFor(empUser?.role)
+          link: workLogLinkFor(empUser?.role),
+          email: false, // approval email is sent below
         }).catch(() => {});
 
         if (approvalStatus === 'approved' && empUser?.email) {

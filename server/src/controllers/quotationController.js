@@ -184,7 +184,8 @@ exports.createQuotation = async (req, res, next) => {
         title: 'New Quotation',
         message: `A new quotation (${quotation.quotationNo}) has been generated for you.`,
         type: 'financial',
-        link: `/my-account`
+        link: `/my-account`,
+        sms: false, email: false, // quotation email + SMS are sent below
       });
 
       const populatedQ = await Quotation.findById(quotation._id).populate('client');

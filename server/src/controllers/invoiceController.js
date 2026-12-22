@@ -240,6 +240,7 @@ exports.createInvoice = async (req, res, next) => {
       message: `Invoice ${invoice.invoiceNo} for ${invoice.currency} ${total.toLocaleString()} has been issued. Due: ${dueDate ? new Date(dueDate).toLocaleDateString('en-LK') : 'N/A'}.`,
       type: 'payment',
       link: '/invoices',
+      sms: false, email: false, // invoice email + SMS are sent below
     });
 
     const populatedInv = await Invoice.findById(invoice._id).populate('client');
@@ -433,6 +434,7 @@ exports.recordPayment = async (req, res, next) => {
         : `Payment of LKR ${payAmt.toLocaleString()} recorded. Remaining: LKR ${invoice.remainingBalance.toLocaleString()}.`,
       type: 'payment',
       link: '/invoices',
+      email: false, // payment receipt email is sent below
     });
 
     const populated = await Invoice.findById(invoice._id).populate(POPULATE_INVOICE);
@@ -507,6 +509,7 @@ exports.recordAdvance = async (req, res, next) => {
       message: `Advance payment of LKR ${Number(amount).toLocaleString()} recorded against invoice ${invoice.invoiceNo}.`,
       type: 'payment',
       link: '/invoices',
+      email: false, // payment receipt email is sent below
     });
 
     const populated = await Invoice.findById(invoice._id).populate(POPULATE_INVOICE);

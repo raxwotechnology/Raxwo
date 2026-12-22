@@ -177,7 +177,6 @@ exports.updateProject = async (req, res, next) => {
 
       if (newlyAssigned.length > 0) {
         const { sendProjectAssignedEmployeeEmail } = require('../services/emailService');
-        const { sendProjectAssignedEmployeeSms } = require('../services/smsService');
         const popProj = await Project.findById(project._id).populate('client');
         const User = require('../models/User');
 
@@ -187,11 +186,11 @@ exports.updateProject = async (req, res, next) => {
             title: 'New Project Assignment',
             message: `You have been added to project "${project.title}".`,
             type: 'project', link: '/developer/projects',
+            email: false, // project assignment email is sent below
           });
           const empUser = await User.findById(empId);
           const pDetails = { title: project.title, deadline: project.deadline, clientName: popProj?.client?.name };
           if (empUser?.email) await sendProjectAssignedEmployeeEmail(empUser.email, empUser.name, pDetails);
-          if (empUser?.phone) await sendProjectAssignedEmployeeSms(empUser.phone, empUser.name, project.title);
         }
       }
     }

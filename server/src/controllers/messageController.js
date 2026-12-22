@@ -16,8 +16,8 @@ exports.getContacts = async (req, res, next) => {
       roleQuery.role = { $ne: 'client' };
     }
 
-    // Clients only need names to start a chat; staff also get email/phone (used by the email and SMS composers)
-    const fields = req.user.role === 'client' ? 'name role avatar' : 'name email phone role avatar';
+    // Clients only need names to start a chat; staff also get email (used by the email composer)
+    const fields = req.user.role === 'client' ? 'name role avatar' : 'name email role avatar';
     const users = await User.find(roleQuery).select(fields).sort({ name: 1 });
     const groups = await ChatGroup.find({ members: req.user._id }).sort({ name: 1 });
 
@@ -144,6 +144,7 @@ exports.sendMessage = async (req, res, next) => {
           message: `${hydrated.sender?.name || 'Someone'}: ${content.trim().slice(0, 80)}`,
           type: 'system',
           link: '/messages',
+          sms: false, email: false, // chat messages stay in-app (no email/SMS per message)
         }).catch(() => {})));
       
       return res.status(201).json({ success: true, message: hydrated });
@@ -174,6 +175,7 @@ exports.sendMessage = async (req, res, next) => {
         message: `You received a message from ${hydrated.sender.name}`,
         type: 'system',
         link: '/messages',
+        sms: false, email: false, // chat messages stay in-app (no email/SMS per message)
       });
 
       res.status(201).json({ success: true, message: hydrated });

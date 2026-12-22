@@ -147,7 +147,8 @@ exports.createRequest = async (req, res, next) => {
         title: `Signature Requested (${sigReq.requestRef})`,
         message: `${empName} requested signature/seal for "${sigReq.title}". Reason: ${sigReq.reason}`,
         type: 'system',
-        link: '/admin/signature-requests'
+        link: '/admin/signature-requests',
+        email: false, // detailed email is sent below
       });
 
       // Email notification — non-blocking (fire and forget)
@@ -515,7 +516,8 @@ exports.signAndFinalize = async (req, res, next) => {
       title: 'Document Signed & Sealed!',
       message: notifMsg,
       type: 'system',
-      link: '/signature-requests'
+      link: '/signature-requests',
+      email: false, // detailed email is sent below
     });
     await notifyEmployeeIfDifferent(sigReq, 'Document Signed & Sealed!', notifMsg);
 
@@ -576,7 +578,8 @@ exports.rejectRequest = async (req, res, next) => {
       title: 'Signature Request Declined',
       message: notifMsg,
       type: 'system',
-      link: '/signature-requests'
+      link: '/signature-requests',
+      email: false, // detailed email is sent below
     });
     await notifyEmployeeIfDifferent(sigReq, 'Signature Request Declined', notifMsg);
 
