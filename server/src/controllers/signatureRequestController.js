@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const SignatureRequest = require('../models/SignatureRequest');
 const User = require('../models/User');
 const Employee = require('../models/Employee');

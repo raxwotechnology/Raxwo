@@ -17,6 +17,7 @@ const { calculateMonthlyIncomeTax } = require('../services/incomeTaxService');
 const IncomeTaxRecord = require('../models/IncomeTaxRecord');
 const PayrollRecalcLog = require('../models/PayrollRecalcLog');
 const PayrollAdjustment = require('../models/PayrollAdjustment');
+const BonusTarget = require('../models/BonusTarget');
 const {
   syncPayrollForEmployee,
   computePayrollSnapshot,
