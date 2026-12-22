@@ -7,6 +7,7 @@ const { createNotification } = require('../services/notificationService');
 const { triggerPayrollSync, monthYearFromDate } = require('../utils/payrollSyncHook');
 const { isTopManagerOrAdmin } = require('../utils/userPermissions');
 const { getManagerScope } = require('../utils/managerScope');
+const { uploadedFileUrl } = require('../utils/uploadedFileUrl');
 
 // ─── BALANCE TYPES that consume quota ─────────────────────────────────────────
 const BALANCE_TYPES = ['annual', 'medical', 'casual', 'half_day', 'short_leave', 'maternity', 'paternity'];
@@ -165,7 +166,7 @@ exports.requestLeave = async (req, res, next) => {
 
     // Handle document upload (stored in req.file if uploaded)
     let documentUrl = '';
-    if (req.file) documentUrl = `/uploads/documents/${req.file.filename}`;
+    if (req.file) documentUrl = uploadedFileUrl(req.file, 'documents');
 
     const leave = await Leave.create({
       employee: employee._id, leaveType,

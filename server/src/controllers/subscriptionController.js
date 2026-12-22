@@ -4,6 +4,7 @@ const User = require('../models/User');
 const { createNotification } = require('../services/notificationService');
 const { isLedgerBankMethod, appendBankTransaction } = require('../utils/bankLedger');
 const { mapSubscriptionPaymentMethod, logSubscriptionIncome } = require('../utils/financeSubscriptionIncome');
+const { uploadedFileUrl } = require('../utils/uploadedFileUrl');
 
 // ── helpers ────────────────────────────────────────────
 const SUBSCRIPTION_TYPE_LABELS = {
@@ -603,7 +604,7 @@ exports.addAgreement = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'No file uploaded' });
     }
 
-    const fileUrl = `/uploads/agreements/${req.file.filename}`;
+    const fileUrl = uploadedFileUrl(req.file, 'agreements');
     const agreement = {
       title: req.body.title || 'Subscription Agreement',
       type: req.body.type || 'service',

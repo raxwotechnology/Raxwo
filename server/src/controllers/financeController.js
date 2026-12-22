@@ -15,6 +15,7 @@ const ClientProfile = require('../models/ClientProfile');
 const User = require('../models/User');
 const { createAuditLog } = require('./auditController');
 const { verifyActionPassword } = require('../utils/actionPassword');
+const { uploadedFileUrl } = require('../utils/uploadedFileUrl');
 const { isFinanceBankMethod, appendBankTransaction } = require('../utils/bankLedger');
 const {
   isSubscriptionIncomeEntry,
@@ -179,7 +180,7 @@ exports.addEntry = async (req, res, next) => {
       branch: branch || null,
     };
     if (req.file) {
-      data.billFile = req.file.filename.startsWith('data:') ? req.file.filename : `/uploads/bills/${req.file.filename}`;
+      data.billFile = uploadedFileUrl(req.file, 'bills');
       data.billFileName = req.file.originalname;
     }
     const entry = await FinanceEntry.create(data);
@@ -243,7 +244,7 @@ exports.updateEntry = async (req, res, next) => {
     entry.bankAccount = bankAccount || null;
 
     if (req.file) {
-      entry.billFile = req.file.filename.startsWith('data:') ? req.file.filename : `/uploads/bills/${req.file.filename}`;
+      entry.billFile = uploadedFileUrl(req.file, 'bills');
       entry.billFileName = req.file.originalname;
     }
 

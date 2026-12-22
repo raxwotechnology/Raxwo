@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
 import api from '../../lib/api'
+import { mediaUrl } from '../../lib/media'
 import { assignableEmployeesUrl } from '../../lib/employeeApi'
 import toast from 'react-hot-toast'
 import ExportBar from '../../components/ui/ExportBar'
@@ -499,7 +500,7 @@ export default function AdminLeaves() {
                     {leave.documentUrl && (
                       <p>
                         <span className="font-medium">Attachment:</span>{' '}
-                        <a href={leave.documentUrl} target="_blank" rel="noreferrer" className="text-secondary underline hover:text-secondary/80">
+                        <a href={mediaUrl(leave.documentUrl)} target="_blank" rel="noreferrer" className="text-secondary underline hover:text-secondary/80">
                           View Uploaded Document
                         </a>
                       </p>
@@ -625,7 +626,7 @@ export default function AdminLeaves() {
                     {l.documentUrl && (
                       <p className="text-xs">
                         <span className="font-medium text-slate-500">Document:</span>{' '}
-                        <a href={l.documentUrl} target="_blank" rel="noreferrer" className="text-secondary underline hover:text-secondary/80">
+                        <a href={mediaUrl(l.documentUrl)} target="_blank" rel="noreferrer" className="text-secondary underline hover:text-secondary/80">
                           View Attached MC
                         </a>
                       </p>
@@ -694,7 +695,7 @@ export default function AdminLeaves() {
               ))}
               {viewLeave.documentUrl && (
                 <div className="pt-2">
-                  <a href={viewLeave.documentUrl} target="_blank" rel="noreferrer" className="btn-outline btn-sm w-full justify-center">
+                  <a href={mediaUrl(viewLeave.documentUrl)} target="_blank" rel="noreferrer" className="btn-outline btn-sm w-full justify-center">
                     View Uploaded Document
                   </a>
                 </div>
