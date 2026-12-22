@@ -1380,18 +1380,6 @@ export default function AdminPayroll() {
                 >
                   <FiSend size={13}/> Email
                 </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await api.post(`/payroll/${previewPayroll._id}/send`, { methods: ['sms'] })
-                      toast.success('Payslip notification sent via SMS')
-                    } catch (e) { toast.error(e.response?.data?.message || 'Send failed') }
-                  }}
-                  className="btn-outline btn-sm gap-1 text-emerald-600 border-emerald-200 hover:border-emerald-300"
-                >
-                  <FiSend size={13}/> SMS
-                </button>
                 <div className="flex-1" />
                 {previewPayroll.status === 'paid' && (
                   <button type="button" 

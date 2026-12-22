@@ -203,7 +203,7 @@ exports.payhereNotify = async (req, res, next) => {
           if (!clientPhone && sub.client?._id) {
             const ClientProfile = require('../models/ClientProfile');
             const cp = await ClientProfile.findOne({ userId: sub.client._id });
-            clientPhone = cp?.phone || cp?.mobile;
+            clientPhone = cp?.primaryPhone || cp?.secondaryPhone;
           }
           if (clientPhone) {
             const { sendSubscriptionPaymentReceiptSms } = require('../services/smsService');
@@ -245,6 +245,8 @@ exports.payhereNotify = async (req, res, next) => {
           message: msg + (payment?.discountAmount ? ` Voucher discount applied: LKR ${Number(payment.discountAmount).toLocaleString()}.` : ''),
           type: 'payment',
           link: '/payments',
+          // Subscription payments already send their own receipt email + SMS above
+          ...(itemType === 'subscription' ? { sms: false, email: false } : {}),
         });
       }
     }

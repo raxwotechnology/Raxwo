@@ -11,7 +11,6 @@ const Performance = require('../models/Performance');
 const { resolveEmployeeForUser } = require('../utils/employeeResolver');
 const { sendMail, smtpConfigured } = require('../utils/mailer');
 const { sendLoggedMail } = require('../services/emailService');
-const { sendSms } = require('../services/smsService');
 const { ASSIGNED_STATUSES, INACTIVE_STATUSES } = require('../utils/employeeFilters');
 const { isTopManagerOrAdmin } = require('../utils/userPermissions');
 const { getManagerScope } = require('../utils/managerScope');
@@ -351,7 +350,7 @@ exports.createEmployee = async (req, res, next) => {
       changes: { after: employee.toObject() }
     });
 
-    // Send welcome email and SMS to new employee
+    // Send welcome email to new employee
     try {
       const loginPassword = password || 'Raxwo@2026';
       const loginUrl = (process.env.CLIENT_URL || 'http://localhost:5173').replace(/\/$/, '') + '/login';
@@ -374,15 +373,7 @@ exports.createEmployee = async (req, res, next) => {
         text: `Welcome to Raxwo ERP, ${name}! Login: ${loginUrl} | Email: ${email} | Password: ${loginPassword} | Employee No: ${employeeNo}`,
         category: 'hr'
       });
-
-      if (primaryPhone) {
-        await sendSms(
-          primaryPhone,
-          `Welcome to Raxwo ERP, ${name}!\nYour employee account is ready.\n\nLogin: ${loginUrl}\nEmail: ${email}\nPassword: ${loginPassword}\nEmp No: ${employeeNo}\n\nPlease change your password upon login.`,
-          name,
-          'hr'
-        );
-      }
+      // Employees are contacted by email only (no SMS) — company rule
     } catch (notifErr) {
       console.warn('[createEmployee] Welcome notifications failed:', notifErr.message);
     }

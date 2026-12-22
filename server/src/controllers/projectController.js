@@ -118,6 +118,7 @@ exports.createProject = async (req, res, next) => {
         title: 'New Project Created',
         message: `Your project "${project.title}" has been created and is in ${project.status} stage.`,
         type: 'project', link: '/my-projects',
+        sms: false, email: false, // project email + SMS are sent below
       }).catch(e => console.error('[Project] Notification failed:', e.message));
 
       // Send client email/SMS in the background
@@ -145,7 +146,6 @@ exports.createProject = async (req, res, next) => {
       (async () => {
         try {
           const { sendProjectAssignedEmployeeEmail } = require('../services/emailService');
-          const { sendProjectAssignedEmployeeSms } = require('../services/smsService');
           const populatedProj = await Project.findById(project._id).populate('client');
           const User = require('../models/User');
           for (const empId of project.assignedEmployees) {
@@ -154,16 +154,13 @@ exports.createProject = async (req, res, next) => {
               title: 'New Project Assignment',
               message: `You have been assigned to project "${project.title}".`,
               type: 'project', link: '/developer/projects',
+              email: false, // project assignment email is sent below
             }).catch(e => console.error('[Project] Employee notification failed:', e.message));
             const empUser = await User.findById(empId);
             const pDetails = { title: project.title, deadline: project.deadline, clientName: populatedProj?.client?.name };
             if (empUser?.email) {
               await sendProjectAssignedEmployeeEmail(empUser.email, empUser.name, pDetails);
               console.log(`[Project] ✅ Email sent to employee: ${empUser.email}`);
-            }
-            if (empUser?.phone) {
-              await sendProjectAssignedEmployeeSms(empUser.phone, empUser.name, project.title);
-              console.log(`[Project] ✅ SMS sent to employee: ${empUser.phone}`);
             }
           }
         } catch (empErr) {
@@ -257,7 +254,6 @@ exports.updateProject = async (req, res, next) => {
 
       if (newlyAssigned.length > 0) {
         const { sendProjectAssignedEmployeeEmail } = require('../services/emailService');
-        const { sendProjectAssignedEmployeeSms } = require('../services/smsService');
         const popProj = await Project.findById(project._id).populate('client');
         const User = require('../models/User');
 
@@ -267,11 +263,11 @@ exports.updateProject = async (req, res, next) => {
             title: 'New Project Assignment',
             message: `You have been added to project "${project.title}".`,
             type: 'project', link: '/developer/projects',
+            email: false, // project assignment email is sent below
           });
           const empUser = await User.findById(empId);
           const pDetails = { title: project.title, deadline: project.deadline, clientName: popProj?.client?.name };
           if (empUser?.email) await sendProjectAssignedEmployeeEmail(empUser.email, empUser.name, pDetails);
-          if (empUser?.phone) await sendProjectAssignedEmployeeSms(empUser.phone, empUser.name, project.title);
         }
       }
     }

@@ -462,6 +462,18 @@ exports.sendProjectAssignmentEmail = async (employeeEmail, employeeName, project
 
 exports.sendLoggedMail = sendLoggedMail;
 
+/** General notification email (used by notificationService for anything without its own email). */
+exports.sendNotificationEmail = async ({ to, name, title, message, path, module = 'system' }) => {
+  const { escapeHtml } = require('../utils/safeQuery');
+  const url = `${APP_URL.replace(/\/$/, '')}${path && path.startsWith('/') ? path : '/login'}`;
+  const html = await buildEmailHTML(escapeHtml(title), `
+    <p>Hi <strong>${escapeHtml(name || 'there')}</strong>,</p>
+    <p>${escapeHtml(message).replace(/\n/g, '<br>')}</p>
+    ${btnHtml('Open in Raxwo', url)}
+  `);
+  return sendLoggedMail({ to, subject: title, html, text: `${title}\n\n${message}\n\n${url}` }, module);
+};
+
 /* ─── Batch Operations ───────────────────────────────────────────────────────── */
 exports.sendBatchPayslipEmails = async (payrolls) => {
   for (const p of payrolls) {

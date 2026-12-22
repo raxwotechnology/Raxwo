@@ -258,7 +258,8 @@ exports.generateLetter = async (req, res, next) => {
       userAgent: req.get('user-agent') || '',
     });
 
-    if (employee && employee.userId) {
+    // A letter waiting for approval is not visible to the employee yet — tell them once it is approved
+    if (employee && employee.userId && letter.approvalStatus !== 'pending') {
       await createNotification({
         recipient: employee.userId._id,
         title: 'New Letter Issued',
@@ -366,9 +367,19 @@ exports.updateLetter = async (req, res, next) => {
       };
     }
     const letter = await Letter.findByIdAndUpdate(req.params.id, update, { new: true, runValidators: true })
-      .populate({ path: 'employee', populate: { path: 'userId', select: 'name email' } })
+      .populate({ path: 'employee', populate: { path: 'userId', select: 'name email role' } })
       .populate('issuedBy', 'name');
     if (!letter) return res.status(404).json({ success: false, message: 'Letter not found' });
+
+    if (prev.approvalStatus === 'pending' && letter.approvalStatus !== 'pending' && letter.employee?.userId?._id) {
+      await createNotification({
+        recipient: letter.employee.userId._id,
+        title: 'New Letter Issued',
+        message: `A new ${letter.title || 'letter'} has been issued to you.`,
+        type: 'letter',
+        link: '/developer/letters',
+      }).catch(() => {});
+    }
 
     const afterDoc = letter.toObject ? letter.toObject() : letter;
     await createAuditLog({
