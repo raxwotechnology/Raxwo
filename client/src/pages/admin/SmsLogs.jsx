@@ -20,7 +20,7 @@ export default function SmsLogs() {
 
   const { data, isLoading } = useQuery({
     queryKey: ['sms-logs', statusFilter, moduleFilter, search],
-    queryFn: () => api.get(`/sms/logs?status=${statusFilter}&module=${moduleFilter}&search=${search}`).then(r => r.data)
+    queryFn: () => api.get('/sms/logs', { params: { status: statusFilter || undefined, module: moduleFilter || undefined, search: search.trim() || undefined } }).then(r => r.data)
   })
 
   const { data: contactsData } = useQuery({
@@ -39,19 +39,24 @@ export default function SmsLogs() {
 
   const allRecipients = [
     ...employees.map(e => ({ name: e.name, phone: e.phone, type: 'Employee' })),
-    ...clients.map(c => ({ name: c.companyName || c.contactPerson, phone: c.phone, type: 'Client' }))
-  ].filter(r => r.name?.toLowerCase().includes(recipientSearch.toLowerCase()) || r.phone.includes(recipientSearch))
+    ...clients.map(c => ({ name: c.profile?.companyName || c.name || c.phone, phone: c.phone, type: 'Client' }))
+  ].filter(r => (r.name || '').toLowerCase().includes(recipientSearch.toLowerCase()) || String(r.phone || '').includes(recipientSearch))
 
   const sendCustomMut = useMutation({
     mutationFn: () => api.post('/sms/send-custom', { recipients: selectedRecipients, message: composeMessage }),
-    onSuccess: () => {
-      toast.success('Custom SMS queued for sending!')
+    onSuccess: (res) => {
+      const d = res.data || {}
+      if (d.failed) toast(d.message, { icon: '⚠️' })
+      else toast.success(d.message || 'SMS sent')
       setShowCompose(false)
       setComposeMessage('')
       setSelectedRecipients([])
-      qc.invalidateQueries(['sms-logs'])
+      qc.invalidateQueries({ queryKey: ['sms-logs'] })
     },
-    onError: e => toast.error(e.response?.data?.message || 'Failed to send SMS')
+    onError: e => {
+      toast.error(e.response?.data?.message || 'Failed to send SMS')
+      qc.invalidateQueries({ queryKey: ['sms-logs'] })
+    }
   })
 
   const resendMut = useMutation({
@@ -60,7 +65,10 @@ export default function SmsLogs() {
       toast.success(data.message)
       qc.invalidateQueries({ queryKey: ['sms-logs'] })
     },
-    onError: (e) => toast.error(e.response?.data?.message || 'Failed to resend SMS')
+    onError: (e) => {
+      toast.error(e.response?.data?.message || 'Failed to resend SMS')
+      qc.invalidateQueries({ queryKey: ['sms-logs'] })
+    }
   })
 
   const logs = data?.logs || []
@@ -154,17 +162,20 @@ export default function SmsLogs() {
                   ) : (
                     <span className="badge badge-red"><FiXCircle size={12} className="mr-1" /> Failed</span>
                   )}
+                  {log.status !== 'sent' && typeof log.response === 'string' && log.response && (
+                    <p className="text-[11px] text-red-600 mt-1 max-w-[240px] break-words" title={log.response}>{log.response}</p>
+                  )}
                 </td>
-                <td className="text-xs text-slate-500">{format(new Date(log.sentAt), 'PP p')}</td>
+                <td className="text-xs text-slate-500">{log.sentAt || log.createdAt ? format(new Date(log.sentAt || log.createdAt), 'PP p') : '—'}</td>
                 <td>
                   {log.status === 'failed' && (
                     <button 
-                      onClick={() => resendMut.mutate(log._id)} 
+                      onClick={() => { if (window.confirm('Resend this SMS?')) resendMut.mutate(log._id) }} 
                       disabled={resendMut.isPending}
                       className="btn-outline btn-sm"
                       title="Resend SMS"
                     >
-                      <FiRefreshCw size={13} className={resendMut.isPending ? 'animate-spin' : ''} />
+                      <FiRefreshCw size={13} className={resendMut.isPending && resendMut.variables === log._id ? 'animate-spin' : ''} />
                     </button>
                   )}
                 </td>
@@ -188,7 +199,7 @@ export default function SmsLogs() {
                   <label className="form-label mb-0">Recipients ({selectedRecipients.length} selected)</label>
                   <div className="flex gap-2">
                     <button type="button" onClick={() => setSelectedRecipients(employees.map(e => ({ name: e.name, phone: e.phone })))} className="text-xs font-semibold text-blue-600 hover:underline">All Employees</button>
-                    <button type="button" onClick={() => setSelectedRecipients(clients.map(c => ({ name: c.companyName || c.contactPerson, phone: c.phone })))} className="text-xs font-semibold text-blue-600 hover:underline">All Clients</button>
+                    <button type="button" onClick={() => setSelectedRecipients(clients.map(c => ({ name: c.profile?.companyName || c.name || c.phone, phone: c.phone })))} className="text-xs font-semibold text-blue-600 hover:underline">All Clients</button>
                     <button type="button" onClick={() => setSelectedRecipients([])} className="text-xs font-semibold text-red-600 hover:underline">Clear</button>
                   </div>
                 </div>

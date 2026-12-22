@@ -9,6 +9,26 @@ const Subscription = require('../models/Subscription');
 const { createNotification } = require('../services/notificationService');
 const { isTopManagerOrAdmin } = require('../utils/userPermissions');
 const { getManagerScope } = require('../utils/managerScope');
+const { resolveEmployeeForUser } = require('../utils/employeeResolver');
+const { createAuditLog } = require('./auditController');
+const { verifyActionPassword } = require('../utils/actionPassword');
+
+const STAFF_VIEW_ALL = ['admin', 'owner', 'superadmin', 'director'];
+
+/**
+ * Which agreements may this user see? null = all. Admins see everything, managers their team's
+ * projects/employees, clients their own agreements and employees only agreements made with them.
+ */
+async function agreementScope(user) {
+  if (STAFF_VIEW_ALL.includes(user.role) || isTopManagerOrAdmin(user)) return null;
+  if (user.role === 'manager') {
+    const scope = await getManagerScope(user);
+    return { $or: [{ project: { $in: scope.projectIds } }, { employee: { $in: scope.employeeIds } }, { createdBy: user._id }] };
+  }
+  if (user.role === 'client') return { client: user._id };
+  const emp = await resolveEmployeeForUser(user);
+  return emp ? { employee: emp._id } : { _id: { $in: [] } };
+}
 
 const POPULATE = [
   { path: 'client', select: 'name email phone' },
@@ -104,13 +124,8 @@ exports.getAgreements = async (req, res, next) => {
     if (partyType) query.partyType = partyType;
     if (approvalStatus) query.approvalStatus = approvalStatus;
 
-    if (req.user.role === 'manager' && !isTopManagerOrAdmin(req.user)) {
-      const scope = await getManagerScope(req.user);
-      query.$or = [
-        { project: { $in: scope.projectIds } },
-        { employee: { $in: scope.employeeIds } }
-      ];
-    }
+    const scopeQuery = await agreementScope(req.user);
+    if (scopeQuery) Object.assign(query, scopeQuery.$or ? { $and: [scopeQuery] } : scopeQuery);
 
     const agreements = await Agreement.find(query)
       .populate(POPULATE)
@@ -125,7 +140,8 @@ exports.getAgreements = async (req, res, next) => {
 // ── GET /api/agreements/:id ────────────────────────────────────────────────────
 exports.getAgreement = async (req, res, next) => {
   try {
-    const agreement = await Agreement.findById(req.params.id)
+    const scopeQuery = await agreementScope(req.user);
+    const agreement = await Agreement.findOne(scopeQuery ? { _id: req.params.id, $and: [scopeQuery] } : { _id: req.params.id })
       .populate(POPULATE)
       .populate({ path: 'history.user', select: 'name' });
     if (!agreement) return res.status(404).json({ success: false, message: 'Agreement not found' });
@@ -196,11 +212,16 @@ exports.updateAgreement = async (req, res, next) => {
     delete updates.agreementNo;
     delete updates.createdBy;
 
-    if (!updates.client) updates.client = undefined;
-    if (!updates.employee) updates.employee = undefined;
-    if (!updates.project) updates.project = undefined;
-    if (!updates.invoice) updates.invoice = undefined;
-    if (!updates.subscription) updates.subscription = undefined;
+    // Only clear a link when the request actually sent that field empty. A status-only or
+    // approval-only update must keep the client/employee/project/invoice/subscription links.
+    const unset = {};
+    for (const key of ['client', 'employee', 'project', 'invoice', 'subscription']) {
+      if (!(key in updates)) continue;
+      if (!updates[key]) {
+        delete updates[key];
+        unset[key] = 1;
+      }
+    }
 
     if (updates.status === 'finalised' && !updates.finalisedAt) updates.finalisedAt = new Date();
     if (updates.status === 'signed' && !updates.signedAt) updates.signedAt = new Date();
@@ -237,6 +258,7 @@ exports.updateAgreement = async (req, res, next) => {
     const updateOp = historyEntry
       ? { $set: updates, $push: { history: historyEntry } }
       : { $set: updates };
+    if (Object.keys(unset).length) updateOp.$unset = unset;
 
     const agreement = await Agreement.findByIdAndUpdate(req.params.id, updateOp, { new: true, runValidators: true })
       .populate(POPULATE)
@@ -248,7 +270,22 @@ exports.updateAgreement = async (req, res, next) => {
 // ── DELETE /api/agreements/:id ─────────────────────────────────────────────────
 exports.deleteAgreement = async (req, res, next) => {
   try {
-    await Agreement.findByIdAndDelete(req.params.id);
+    const check = await verifyActionPassword(req.user._id, req.body?.password ?? req.query?.password);
+    if (!check.ok) return res.status(check.status).json({ success: false, message: check.message });
+    const agreement = await Agreement.findByIdAndDelete(req.params.id);
+    if (!agreement) return res.status(404).json({ success: false, message: 'Agreement not found' });
+    await createAuditLog({
+      user: req.user,
+      action: 'delete',
+      module: 'agreements',
+      entityId: String(agreement._id),
+      entityName: agreement.agreementNo || agreement.title,
+      description: `Agreement deleted: ${agreement.title || agreement.agreementNo || agreement._id}`,
+      changes: { before: { title: agreement.title, agreementNo: agreement.agreementNo, status: agreement.status }, after: null },
+      ipAddress: req.ip || '',
+      userAgent: req.get('user-agent') || '',
+      severity: 'warning',
+    });
     res.json({ success: true, message: 'Agreement deleted' });
   } catch (err) { next(err); }
 };

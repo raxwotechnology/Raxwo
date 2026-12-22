@@ -21,7 +21,7 @@ export default function EmailLogs() {
 
   const { data, isLoading } = useQuery({
     queryKey: ['email-logs', statusFilter, moduleFilter, search],
-    queryFn: () => api.get(`/email-logs?status=${statusFilter}&module=${moduleFilter}&search=${search}`).then(r => r.data)
+    queryFn: () => api.get('/email-logs', { params: { status: statusFilter || undefined, module: moduleFilter || undefined, search: search.trim() || undefined } }).then(r => r.data)
   })
   const logs = data?.logs || []
   const smtpReady = data?.smtpReady ?? null
@@ -53,24 +53,32 @@ export default function EmailLogs() {
 
   const sendCustomMut = useMutation({
     mutationFn: () => api.post('/email-logs/send-custom', { emails: selectedRecipients, subject: composeSubject, message: composeMessage }),
-    onSuccess: () => {
-      toast.success('Custom emails queued for sending!')
+    onSuccess: (res) => {
+      const d = res.data || {}
+      if (d.failed) toast(d.message, { icon: '⚠️' })
+      else toast.success(d.message || 'Emails sent')
       setShowCompose(false)
       setComposeSubject('')
       setComposeMessage('')
       setSelectedRecipients([])
-      qc.invalidateQueries(['email-logs'])
+      qc.invalidateQueries({ queryKey: ['email-logs'] })
     },
-    onError: e => toast.error(e.response?.data?.message || 'Failed to send emails')
+    onError: e => {
+      toast.error(e.response?.data?.message || 'Failed to send emails')
+      qc.invalidateQueries({ queryKey: ['email-logs'] })
+    }
   })
 
   const resendMut = useMutation({
     mutationFn: (id) => api.post(`/email-logs/${id}/resend`).then(r => r.data),
     onSuccess: (d) => {
       toast.success(d.message || 'Email resent successfully!')
-      qc.invalidateQueries(['email-logs'])
+      qc.invalidateQueries({ queryKey: ['email-logs'] })
     },
-    onError: (e) => toast.error(e.response?.data?.message || 'Failed to resend email'),
+    onError: (e) => {
+      toast.error(e.response?.data?.message || 'Failed to resend email')
+      qc.invalidateQueries({ queryKey: ['email-logs'] })
+    },
   })
 
   return (
@@ -169,8 +177,11 @@ export default function EmailLogs() {
                   ) : (
                     <span className="badge badge-red"><FiXCircle size={12} className="mr-1" /> Failed</span>
                   )}
+                  {log.status !== 'sent' && log.error && (
+                    <p className="text-[11px] text-red-600 mt-1 max-w-[260px] break-words" title={log.error}>{log.error}</p>
+                  )}
                 </td>
-                <td className="text-xs text-slate-500">{format(new Date(log.sentAt), 'PP p')}</td>
+                <td className="text-xs text-slate-500">{log.sentAt ? format(new Date(log.sentAt), 'PP p') : '—'}</td>
                 <td>
                   <button 
                     onClick={() => {
@@ -182,7 +193,7 @@ export default function EmailLogs() {
                     className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg text-xs font-semibold flex items-center gap-1 disabled:opacity-50"
                   >
                     <FiSend size={12} />
-                    {resendMut.isPending ? 'Sending...' : 'Resend'}
+                    {resendMut.isPending && resendMut.variables === log._id ? 'Sending...' : 'Resend'}
                   </button>
                 </td>
               </tr>

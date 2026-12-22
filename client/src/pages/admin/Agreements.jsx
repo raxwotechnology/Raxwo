@@ -18,6 +18,7 @@ import { lookupLoaders } from '../../lib/lookupApi'
 import SignaturePad from '../../components/admin/SignaturePad'
 import DocumentAssetPicker from '../../components/branding/DocumentAssetPicker'
 import { FiBookmark, FiEdit } from 'react-icons/fi'
+import useAuthStore from '../../store/authStore'
 
 const AGREEMENT_TYPES = [
   { value: 'client_project', label: 'Client Project Agreement' },
@@ -128,12 +129,32 @@ export default function Agreements() {
 
   const site = siteData?.settings || {}
   const templates = templatesRes?.templates || []
-  const agreements = (data?.agreements || []).filter(
-    (a) =>
-      !search ||
-      a.title?.toLowerCase().includes(search.toLowerCase()) ||
-      a.agreementNo?.toLowerCase().includes(search.toLowerCase())
-  )
+  const canDelete = useAuthStore((s) => s.user?.role) === 'admin'
+  const agreements = (data?.agreements || []).filter((a) => {
+    const q = search.trim().toLowerCase()
+    if (!q) return true
+    return [a.title, a.agreementNo, a.client?.name, a.employee?.userId?.name, a.employee?.employeeNo, a.project?.title, a.invoice?.invoiceNo]
+      .filter(Boolean).join(' ').toLowerCase().includes(q)
+  })
+
+  /**
+   * The list is loaded without signature images (to keep it fast). Load the full agreement before
+   * editing, printing or downloading — otherwise signatures are missing and saving an edit would wipe them.
+   */
+  const [loadingAgrId, setLoadingAgrId] = useState(null)
+  const loadFullAgreement = async (agr) => {
+    if (!agr?._id) return agr
+    setLoadingAgrId(agr._id)
+    try {
+      const res = await api.get(`/agreements/${agr._id}`)
+      return res.data?.agreement || agr
+    } catch (e) {
+      toast.error(e.response?.data?.message || 'Could not load the agreement')
+      return null
+    } finally {
+      setLoadingAgrId(null)
+    }
+  }
   const clients = (clientsData?.clients || clientsData?.users || []).filter((u) => !u.role || u.role === 'client')
   const projects = projectsData?.projects || []
   const invoices = invoicesData?.invoices || []
@@ -194,6 +215,7 @@ export default function Agreements() {
       qc.invalidateQueries({ queryKey: ['agreements'] })
       toast.success('Status updated')
     },
+    onError: (e) => toast.error(e.response?.data?.message || 'Could not update status'),
   })
 
   const updateApprovalMut = useMutation({
@@ -202,18 +224,20 @@ export default function Agreements() {
       qc.invalidateQueries({ queryKey: ['agreements'] })
       toast.success('Approval updated')
     },
+    onError: (e) => toast.error(e.response?.data?.message || 'Could not update approval'),
   })
 
   const deleteMut = useMutation({
-    mutationFn: (id) => api.delete(`/agreements/${id}`),
+    mutationFn: ({ id, password }) => api.delete(`/agreements/${id}`, { data: { password } }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['agreements'] })
       toast.success('Agreement deleted')
     },
+    onError: (e) => toast.error(e.response?.data?.message || 'Could not delete agreement'),
   })
 
   const { requestDelete: requestDeleteAgreement, DeletePasswordModal: agreementDeleteModal } = useDeleteWithPassword(
-    { mutateAsync: (id) => deleteMut.mutateAsync(id) },
+    { mutateAsync: (id, password) => deleteMut.mutateAsync({ id, password }), isPending: deleteMut.isPending },
     {
       title: 'Delete agreement',
       message: 'Enter your admin password to permanently delete this agreement from the database.',
@@ -239,6 +263,7 @@ export default function Agreements() {
       qc.invalidateQueries({ queryKey: ['agreement-templates'] })
       toast.success('Template removed')
     },
+    onError: (e) => toast.error(e.response?.data?.message || 'Could not remove template'),
   })
 
   const closeModal = () => {
@@ -281,7 +306,9 @@ export default function Agreements() {
     setShowModal(true)
   }
 
-  const openEdit = (agr) => {
+  const openEdit = async (listAgr) => {
+    const agr = await loadFullAgreement(listAgr)
+    if (!agr) return
     setEditing(agr)
     const pType = agr.partyType || (agr.employee || agr.agreementType === 'employee_agreement' ? 'employee' : 'client')
     setLinkEntityType(pType)
@@ -292,6 +319,7 @@ export default function Agreements() {
     setValue('employee', agr.employee?._id || '')
     setValue('project', agr.project?._id || '')
     setValue('invoice', agr.invoice?._id || '')
+    setValue('subscription', agr.subscription?._id || agr.subscription || '')
     setValue('agreementDate', agr.agreementDate ? new Date(agr.agreementDate).toISOString().split('T')[0] : new Date().toISOString().split('T')[0])
     setValue('hasFrame', agr.hasFrame || false)
     setEditorContent(agr.content || '')
@@ -333,12 +361,16 @@ export default function Agreements() {
     editing ? updateMut.mutate({ id: editing._id, data: payload }) : createMut.mutate(payload)
   }
 
-  const handlePrintAgreement = async (agr) => {
+  const handlePrintAgreement = async (listAgr) => {
+    const agr = await loadFullAgreement(listAgr)
+    if (!agr) return
     const s = await fetchFreshSiteSettings()
     openAgreementPrint(buildPrintOptsWithSite(s, agr, agr.content))
   }
 
-  const handlePdfAgreement = async (agr) => {
+  const handlePdfAgreement = async (listAgr) => {
+    const agr = await loadFullAgreement(listAgr)
+    if (!agr) return
     try {
       const s = await fetchFreshSiteSettings()
       if (await downloadAgreementPdf(buildPrintOptsWithSite(s, agr, agr.content), agr.agreementNo || 'agreement')) toast.success('PDF downloaded')
@@ -593,6 +625,7 @@ export default function Agreements() {
                       <button
                         type="button"
                         title="Print agreement"
+                        disabled={loadingAgrId === agr._id}
                         onClick={() => handlePrintAgreement(agr)}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 transition-colors"
                       >
@@ -601,6 +634,7 @@ export default function Agreements() {
                       <button
                         type="button"
                         title="Download PDF"
+                        disabled={loadingAgrId === agr._id}
                         onClick={() => handlePdfAgreement(agr)}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 transition-colors"
                       >
@@ -609,11 +643,13 @@ export default function Agreements() {
                       <button
                         type="button"
                         title="Edit agreement"
+                        disabled={loadingAgrId === agr._id}
                         onClick={() => openEdit(agr)}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 transition-colors"
                       >
                         <FiEdit2 size={12} /> Edit
                       </button>
+                      {canDelete && (
                       <button
                         type="button"
                         title="Delete agreement"
@@ -622,6 +658,7 @@ export default function Agreements() {
                       >
                         <FiTrash2 size={12} /> Delete
                       </button>
+                      )}
                     </div>
                   </td>
                 </tr>

@@ -220,6 +220,7 @@ export default function AdminLetters() {
       qc.invalidateQueries({ queryKey: ['admin-letters'] })
       toast.success('Approval status updated')
     },
+    onError: (e) => toast.error(e.response?.data?.message || 'Could not update approval'),
   })
 
   const saveTplMut = useMutation({
@@ -228,6 +229,7 @@ export default function AdminLetters() {
       qc.invalidateQueries({ queryKey: ['letter-templates'] })
       toast.success('Template saved')
     },
+    onError: (e) => toast.error(e.response?.data?.message || 'Could not save template'),
   })
 
   const delTplMut = useMutation({
@@ -235,8 +237,10 @@ export default function AdminLetters() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['letter-templates'] })
       setSelectedTplId('')
+      setTplPwdOpen(false)
       toast.success('Template removed')
     },
+    onError: (e) => toast.error(e.response?.data?.message || 'Could not remove template'),
   })
 
   const delLetterMut = useMutation({
@@ -352,7 +356,29 @@ export default function AdminLetters() {
     reset()
   }
 
-  const openPreview = (l) => {
+  /**
+   * The letters list is loaded without signature images (to keep it fast), so always load the full
+   * letter before showing, printing or saving it. Otherwise preview/print show no signature and a
+   * save from the preview would wipe the stored one.
+   */
+  const [loadingLetterId, setLoadingLetterId] = useState(null)
+  const loadFullLetter = async (l) => {
+    if (!l?._id) return l
+    setLoadingLetterId(l._id)
+    try {
+      const res = await api.get(`/letters/${l._id}`)
+      return res.data?.letter || l
+    } catch (e) {
+      toast.error(e.response?.data?.message || 'Could not load the letter')
+      return null
+    } finally {
+      setLoadingLetterId(null)
+    }
+  }
+
+  const openPreview = async (listLetter) => {
+    const l = await loadFullLetter(listLetter)
+    if (!l) return
     let finalContent = l.content
     if (l.type === 'custom' && l.structuredData) {
       const sData = { ...l.structuredData, letterRef: l.letterRef || l.structuredData.letterRef }
@@ -404,13 +430,34 @@ export default function AdminLetters() {
   const sigsForOutput = (letter) =>
     normalizeLetterSignatures(letter.signatures || signatures, siteSettings)
 
-  const handlePrint = (letter) => {
+  // From the list: load the full letter (with its signature images) first.
+  const handlePrint = async (listLetter) => {
+    const letter = await loadFullLetter(listLetter)
+    if (!letter) return
     openLetterPrint(printOpts(letter, sigsForOutput(letter)))
   }
 
-  const handlePdf = async (letter) => {
+  const handlePdf = async (listLetter) => {
+    const letter = await loadFullLetter(listLetter)
+    if (!letter) return
     try {
       if (await downloadLetterPdf(printOpts(letter, sigsForOutput(letter)), letter.letterRef || 'letter')) toast.success('PDF downloaded')
+    } catch {
+      toast.error('PDF export failed')
+    }
+  }
+
+  // From the open preview: use exactly what is on screen (edited text and the signature choices made there).
+  const previewBody = () => ({ bodyHtml: editContent, isFullHtml: Boolean(preview?.structuredData) })
+  const handlePreviewPrint = () => {
+    if (!preview) return
+    openLetterPrint(printOpts(preview, signatures, previewBody()))
+  }
+  const handlePreviewPdf = async () => {
+    if (!preview) return
+    try {
+      await downloadLetterPdf(printOpts(preview, signatures, previewBody()), preview.letterRef || 'letter')
+      toast.success('PDF downloaded')
     } catch {
       toast.error('PDF export failed')
     }
@@ -425,23 +472,24 @@ export default function AdminLetters() {
       if (filterType === 'employee' && !l.employee) return false
       if (filterType === 'client' && !l.client) return false
       
-      // date range
-      if (filterDateFrom && new Date(l.issuedDate) < new Date(filterDateFrom)) return false
-      if (filterDateTo && new Date(l.issuedDate) > new Date(filterDateTo)) return false
+      // date range (local days; "to" includes the whole day)
+      const issued = new Date(l.issuedDate || l.createdAt)
+      if (filterDateFrom && issued < new Date(`${filterDateFrom}T00:00:00`)) return false
+      if (filterDateTo && issued > new Date(`${filterDateTo}T23:59:59.999`)) return false
 
-      // search filter
-      if (filterSearch) {
-        const q = filterSearch.toLowerCase()
-        const empName = `${l.employee?.profile?.firstName || ''} ${l.employee?.profile?.lastName || ''}`.trim() || l.employee?.name || ''
-        const cliName = l.client?.profile?.companyName || l.client?.name || ''
-        const ref = l.letterRef || ''
-        
-        if (!empName.toLowerCase().includes(q) && 
-            !cliName.toLowerCase().includes(q) && 
-            !ref.toLowerCase().includes(q) &&
-            !l.title?.toLowerCase().includes(q)) {
-          return false
-        }
+      // search filter: recipient name, employee no, reference, title, type
+      if (filterSearch.trim()) {
+        const q = filterSearch.trim().toLowerCase()
+        const haystack = [
+          l.employee?.userId?.name,
+          l.employee?.employeeNo,
+          l.client?.name,
+          l.structuredData?.recipientName,
+          l.letterRef,
+          l.title,
+          TYPE_MAP[l.type]?.label || l.type,
+        ].filter(Boolean).join(' ').toLowerCase()
+        if (!haystack.includes(q)) return false
       }
       return true
     })
@@ -695,9 +743,9 @@ export default function AdminLetters() {
                     </td>
                     <td className="text-right">
                       <div className="inline-flex flex-wrap justify-end gap-0.5">
-                        <button type="button" title="Preview" onClick={() => openPreview(l)} className="p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg"><FiEye size={15} /></button>
-                        <button type="button" title="Print" onClick={() => handlePrint(l)} className="p-2 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg"><FiPrinter size={15} /></button>
-                        <button type="button" title="PDF" onClick={() => handlePdf(l)} className="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg"><FiDownload size={15} /></button>
+                        <button type="button" title="Preview" disabled={loadingLetterId === l._id} onClick={() => openPreview(l)} className="p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg disabled:opacity-50"><FiEye size={15} className={loadingLetterId === l._id ? 'animate-pulse' : ''} /></button>
+                        <button type="button" title="Print" disabled={loadingLetterId === l._id} onClick={() => handlePrint(l)} className="p-2 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg disabled:opacity-50"><FiPrinter size={15} /></button>
+                        <button type="button" title="PDF" disabled={loadingLetterId === l._id} onClick={() => handlePdf(l)} className="p-2 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg disabled:opacity-50"><FiDownload size={15} /></button>
                         <button type="button" title="Delete letter" onClick={() => { setLetterDeleteId(l._id); setLetterPwdOpen(true) }} className="p-2 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg"><FiTrash2 size={15} /></button>
                       </div>
                     </td>
@@ -1288,10 +1336,10 @@ export default function AdminLetters() {
                       <span className="tabular-nums w-10">{letterScale}%</span>
                     </label>
                   </div>
-                  <button type="button" onClick={() => handlePrint({ ...preview, content: editContent })} className="btn-primary btn-sm">
+                  <button type="button" onClick={handlePreviewPrint} className="btn-primary btn-sm">
                     <FiPrinter size={14} /> Print
                   </button>
-                  <button type="button" onClick={() => handlePdf({ ...preview, content: editContent })} className="btn-outline btn-sm">
+                  <button type="button" onClick={handlePreviewPdf} className="btn-outline btn-sm">
                     <FiDownload size={14} /> PDF
                   </button>
                   <button 

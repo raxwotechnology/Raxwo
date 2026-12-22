@@ -16,7 +16,9 @@ exports.getContacts = async (req, res, next) => {
       roleQuery.role = { $ne: 'client' };
     }
 
-    const users = await User.find(roleQuery).select('name email role avatar').sort({ name: 1 });
+    // Clients only need names to start a chat; staff also get email/phone (used by the email and SMS composers)
+    const fields = req.user.role === 'client' ? 'name role avatar' : 'name email phone role avatar';
+    const users = await User.find(roleQuery).select(fields).sort({ name: 1 });
     const groups = await ChatGroup.find({ members: req.user._id }).sort({ name: 1 });
 
     res.json({ success: true, users, groups });
@@ -82,6 +84,9 @@ exports.getThreadMessages = async (req, res, next) => {
     let messages = [];
 
     if (group) {
+      if (!group.members.some((m) => String(m) === String(me))) {
+        return res.status(403).json({ success: false, message: 'You are not a member of this group' });
+      }
       messages = await Message.find({ group: group._id })
         .populate('sender', 'name role avatar')
         .sort({ createdAt: 1 });
@@ -116,7 +121,7 @@ exports.sendMessage = async (req, res, next) => {
     let message;
     if (groupId) {
       const group = await ChatGroup.findById(groupId);
-      if (!group || !group.members.includes(req.user._id)) {
+      if (!group || !group.members.some((m) => String(m) === String(req.user._id))) {
         return res.status(403).json({ success: false, message: 'Not a member of this group' });
       }
       message = await Message.create({
@@ -131,6 +136,15 @@ exports.sendMessage = async (req, res, next) => {
       group.members.forEach(memberId => {
         emitToUser(memberId, 'message:new', hydrated);
       });
+      await Promise.all(group.members
+        .filter((m) => String(m) !== String(req.user._id))
+        .map((m) => createNotification({
+          recipient: m,
+          title: `New message in ${group.name}`,
+          message: `${hydrated.sender?.name || 'Someone'}: ${content.trim().slice(0, 80)}`,
+          type: 'system',
+          link: '/messages',
+        }).catch(() => {})));
       
       return res.status(201).json({ success: true, message: hydrated });
     } else {
@@ -170,15 +184,22 @@ exports.sendMessage = async (req, res, next) => {
 exports.createGroup = async (req, res, next) => {
   try {
     const { name, memberIds } = req.body;
-    if (!name || !memberIds || memberIds.length === 0) {
+    if (!name || !String(name).trim() || !Array.isArray(memberIds) || memberIds.length === 0) {
       return res.status(400).json({ success: false, message: 'Name and members are required' });
     }
-    
-    const members = new Set(memberIds);
+    if (req.user.role === 'client') {
+      return res.status(403).json({ success: false, message: 'Clients cannot create group chats' });
+    }
+    const validMembers = await User.find({ _id: { $in: memberIds }, isActive: true }).select('_id').lean();
+    if (!validMembers.length) {
+      return res.status(400).json({ success: false, message: 'Select at least one active member' });
+    }
+
+    const members = new Set(validMembers.map((u) => String(u._id)));
     members.add(req.user._id.toString());
     
     const group = await ChatGroup.create({
-      name,
+      name: String(name).trim(),
       members: Array.from(members),
       admins: [req.user._id],
       createdBy: req.user._id,
