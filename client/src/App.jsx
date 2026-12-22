@@ -55,7 +55,7 @@ import AdminBookings from './pages/admin/Bookings'
 import AdminFeedbacks from './pages/admin/Feedbacks'
 import AdminAttendance from './pages/admin/Attendance'
 import AdminPerformance from './pages/admin/Performance'
-import AdminExports from './pages/admin/Exports'
+import AdminExports from './pages/admin/ReportsCenter'
 import AdminFinancial from './pages/admin/Financial'
 import AdminFinanceEntries from './pages/admin/FinanceEntries'
 import AdminServices from './pages/admin/Services'
@@ -299,7 +299,7 @@ export default function App() {
         <Route path="feedback" element={<AdminFeedbacks />} />
         <Route path="attendance" element={<AdminAttendance />} />
         <Route path="performance" element={<AdminPerformance />} />
-        <Route path="exports" element={<AdminExports />} />
+        <Route path="exports" element={<Navigate to="/manager" replace />} /> {/* Reports & Analytics is admin only */}
         <Route path="services" element={<AdminServices />} />
         <Route path="portfolio" element={<AdminPortfolio />} />
         <Route path="rewards" element={<AdminRewards />} />

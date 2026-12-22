@@ -17,6 +17,7 @@ const { calculateMonthlyIncomeTax } = require('../services/incomeTaxService');
 const IncomeTaxRecord = require('../models/IncomeTaxRecord');
 const PayrollRecalcLog = require('../models/PayrollRecalcLog');
 const PayrollAdjustment = require('../models/PayrollAdjustment');
+const BonusTarget = require('../models/BonusTarget');
 const {
   syncPayrollForEmployee,
   computePayrollSnapshot,
@@ -577,10 +578,16 @@ exports.markPaid = async (req, res, next) => {
       updatePayload.chequeNumber = '';
     }
 
-    const payroll = await Payroll.findByIdAndUpdate(req.params.id, updatePayload, { new: true })
+    // Only update if not already paid: paying twice would add a second salary expense,
+    // deduct the bank account again and re-send the payslip.
+    const payroll = await Payroll.findOneAndUpdate({ _id: req.params.id, status: { $ne: 'paid' } }, updatePayload, { new: true })
       .populate({ path: 'employee', populate: { path: 'userId', select: '_id name email phone' } })
       .populate('bankAccount', 'bankName accountNumber branchName');
-    if (!payroll) return res.status(404).json({ success: false, message: 'Payroll not found' });
+    if (!payroll) {
+      const exists = await Payroll.exists({ _id: req.params.id });
+      if (exists) return res.status(400).json({ success: false, message: 'This salary is already marked as paid' });
+      return res.status(404).json({ success: false, message: 'Payroll not found' });
+    }
 
     await createNotification({
       recipient: payroll.employee?.userId?._id,
@@ -588,6 +595,7 @@ exports.markPaid = async (req, res, next) => {
       message: `Salary credited for ${payroll.month}/${payroll.year}. Net: LKR ${Number(payroll.netSalary || 0).toLocaleString()}`,
       type: 'payroll',
       link: '/developer/payslips',
+      email: false, // payslip email is sent below
     });
 
     // Send payslip email
@@ -600,12 +608,7 @@ exports.markPaid = async (req, res, next) => {
       );
     }
     
-    if (payroll.employee?.userId?.phone || payroll.employee?.phone) {
-      const { sendPayslipSms } = require('../services/smsService');
-      const phone = payroll.employee?.userId?.phone || payroll.employee?.phone;
-      const monthName = new Date(payroll.year, payroll.month - 1).toLocaleString('default', { month: 'long' });
-      await sendPayslipSms(phone, payroll.employee?.userId?.name, monthName, payroll.netSalary);
-    }
+    // Employees are notified by email only (no payslip SMS)
 
     // Sync with EpfRecord
     await EpfRecord.findOneAndUpdate(
@@ -710,6 +713,7 @@ exports.markPaid = async (req, res, next) => {
         await Cheque.create({
           direction: 'issued',
           source: 'payroll',
+          managedBy: 'payroll',
           status: 'cleared',
           amount: payroll.netSalary || 0,
           currency: 'LKR',
@@ -959,16 +963,20 @@ exports.deletePayroll = async (req, res, next) => {
 exports.sendPayrollNotification = async (req, res, next) => {
   try {
     const methods = Array.isArray(req.body.methods) ? req.body.methods : ['email'];
+    // Employees are contacted by email only — payslips are never sent by SMS
+    if (!methods.includes('email')) {
+      return res.status(400).json({ success: false, message: 'Payslips are sent by email only. Employees do not receive SMS.' });
+    }
     const payroll = await Payroll.findById(req.params.id)
       .populate({ path: 'employee', populate: { path: 'userId', select: 'name email phone' } });
     if (!payroll) return res.status(404).json({ success: false, message: 'Payroll not found' });
 
     const emp = payroll.employee?.userId;
-    const monthName = MONTHS[payroll.month - 1];
+    if (!emp?.email) return res.status(400).json({ success: false, message: 'This employee has no email address' });
     const billUrl = `${process.env.APP_URL || 'http://localhost:5173'}/developer/payslips`;
     const results = { email: false, sms: false };
 
-    if (methods.includes('email') && emp?.email) {
+    {
       const { sendPayslipReadyEmail } = require('../services/emailService');
       await sendPayslipReadyEmail(emp.email, emp.name, {
         month: payroll.month,
@@ -979,14 +987,7 @@ exports.sendPayrollNotification = async (req, res, next) => {
       results.email = true;
     }
 
-    if (methods.includes('sms') && (emp?.phone || payroll.employee?.phone)) {
-      const { sendPayslipSms } = require('../services/smsService');
-      const phone = emp?.phone || payroll.employee?.phone;
-      await sendPayslipSms(phone, emp?.name, monthName, payroll.netSalary, billUrl);
-      results.sms = true;
-    }
-
-    res.json({ success: true, results, message: 'Notification sent' });
+    res.json({ success: true, results, message: `Payslip email sent to ${emp.email}` });
   } catch (err) { next(err); }
 };
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { io } from 'socket.io-client'
@@ -7,6 +7,18 @@ import api from '../../lib/api'
 import { getSocketOrigin } from '../../lib/devApi'
 import useAuthStore from '../../store/authStore'
 import toast from 'react-hot-toast'
+
+/** "10:42 AM" for today, "Mon 10:42 AM" this week, otherwise "12 Dec, 10:42 AM". */
+function messageTime(value) {
+  if (!value) return ''
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return ''
+  const now = new Date()
+  const time = d.toLocaleTimeString('en-LK', { hour: 'numeric', minute: '2-digit' })
+  if (d.toDateString() === now.toDateString()) return time
+  if (now - d < 6 * 86400000) return `${d.toLocaleDateString('en-LK', { weekday: 'short' })} ${time}`
+  return `${d.toLocaleDateString('en-LK', { day: 'numeric', month: 'short' })}, ${time}`
+}
 
 function renderMessageContent(content) {
   const urlRegex = /(https?:\/\/[^\s]+)/g;
@@ -46,6 +58,8 @@ export default function MessagingWorkspace({ embedded = false }) {
   const [showCreateGroup, setShowCreateGroup] = useState(false)
   const [groupForm, setGroupForm] = useState({ name: '', members: [] })
   const [mobileShowChat, setMobileShowChat] = useState(false)
+  const [chatSearch, setChatSearch] = useState('')
+  const messagesBoxRef = useRef(null)
 
   const { data: contactsData } = useQuery({
     queryKey: ['message-contacts'],
@@ -93,10 +107,20 @@ export default function MessagingWorkspace({ embedded = false }) {
     queryKey: ['message-thread', activeChatId],
     queryFn: () => api.get(`/messages/threads/${activeChatId}`).then((r) => r.data),
     enabled: Boolean(activeChatId),
-    keepPreviousData: true,
     staleTime: 15000,
   })
   const messages = messagesData?.messages || []
+
+  // Opening a chat marks it read on the server: refresh the unread counts in the list
+  useEffect(() => {
+    if (messagesData) qc.invalidateQueries({ queryKey: ['message-threads'] })
+  }, [messagesData, qc])
+
+  // Keep the newest message in view (the list used to stay scrolled at the oldest one)
+  useEffect(() => {
+    const box = messagesBoxRef.current
+    if (box) box.scrollTop = box.scrollHeight
+  }, [messages.length, activeChatId])
 
   const sendMutation = useMutation({
     mutationFn: (payload) => api.post('/messages', payload).then((r) => r.data),
@@ -105,6 +129,7 @@ export default function MessagingWorkspace({ embedded = false }) {
       qc.invalidateQueries({ queryKey: ['message-thread', activeChatId] })
       qc.invalidateQueries({ queryKey: ['message-threads'] })
     },
+    onError: (e) => toast.error(e.response?.data?.message || 'Message not sent. Please try again.'),
   })
 
   const createGroupMut = useMutation({
@@ -118,6 +143,9 @@ export default function MessagingWorkspace({ embedded = false }) {
     onError: e => toast.error(e.response?.data?.message || 'Failed to create group')
   })
 
+  // One socket connection per login (it used to reconnect every time another chat was opened)
+  const activeChatRef = useRef(activeChatId)
+  activeChatRef.current = activeChatId
   useEffect(() => {
     if (!token) return undefined
     const socket = io(getSocketOrigin(), {
@@ -127,14 +155,14 @@ export default function MessagingWorkspace({ embedded = false }) {
 
     socket.on('message:new', () => {
       qc.invalidateQueries({ queryKey: ['message-threads'] })
-      if (activeChatId) qc.invalidateQueries({ queryKey: ['message-thread', activeChatId] })
+      if (activeChatRef.current) qc.invalidateQueries({ queryKey: ['message-thread', activeChatRef.current] })
     })
 
     return () => socket.disconnect()
-  }, [token, activeChatId, qc])
+  }, [token, qc])
 
   const onSend = () => {
-    if (!activeChatId || !content.trim()) return
+    if (!activeChatId || !content.trim() || sendMutation.isPending) return
     const payload = { content }
     if (isGroupSelected) payload.groupId = activeChatId
     else payload.recipientId = activeChatId
@@ -173,8 +201,14 @@ export default function MessagingWorkspace({ embedded = false }) {
         lastAt: t?.lastAt ? new Date(t.lastAt).getTime() : 0,
       })
     })
-    return items.sort((a, b) => b.lastAt - a.lastAt || a.name.localeCompare(b.name))
+    return items.sort((a, b) => b.lastAt - a.lastAt || String(a.name || '').localeCompare(String(b.name || '')))
   }, [contacts, groups, threads])
+
+  const visibleItems = useMemo(() => {
+    const q = chatSearch.trim().toLowerCase()
+    if (!q) return sidebarItems
+    return sidebarItems.filter((i) => `${i.name || ''} ${i.role || ''} ${i.lastMessage || ''}`.toLowerCase().includes(q))
+  }, [sidebarItems, chatSearch])
 
   return (
     <div className={`${embedded ? '' : 'container-max py-4 lg:py-10'}`}>
@@ -183,7 +217,7 @@ export default function MessagingWorkspace({ embedded = false }) {
           <div className="flex items-center justify-between mb-3">
             <div className="relative flex-1">
               <FiSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input className="form-input !pl-10 text-sm" placeholder="Search chats" />
+              <input className="form-input !pl-10 text-sm" placeholder="Search chats" value={chatSearch} onChange={(e) => setChatSearch(e.target.value)} aria-label="Search chats" />
             </div>
             {user?.role !== 'client' && (
               <button onClick={() => setShowCreateGroup(true)} className="ml-2 btn-secondary p-2 lg:p-2.5 rounded-lg" title="Create Group">
@@ -192,7 +226,10 @@ export default function MessagingWorkspace({ embedded = false }) {
             )}
           </div>
           <div className="flex-1 space-y-2 overflow-y-auto pr-1">
-            {sidebarItems.map((item) => (
+            {visibleItems.length === 0 && (
+              <p className="text-sm text-slate-400 text-center py-8">{chatSearch ? `No chats match "${chatSearch}"` : 'No contacts yet'}</p>
+            )}
+            {visibleItems.map((item) => (
               <button
                 key={item.id}
                 onClick={() => { setSelectedChatId(item.id); setIsGroupSelected(item.isGroup); setMobileShowChat(true); }}
@@ -230,7 +267,7 @@ export default function MessagingWorkspace({ embedded = false }) {
             </div>
           </div>
 
-          <div className="flex-1 py-4 space-y-3 overflow-y-auto pr-1">
+          <div ref={messagesBoxRef} className="flex-1 py-4 space-y-3 overflow-y-auto pr-1">
             {messages.map((msg) => {
               const mine = String(msg.sender?._id || msg.sender) === String(user?._id)
               return (
@@ -239,9 +276,15 @@ export default function MessagingWorkspace({ embedded = false }) {
                     <p className="text-[11px] font-bold text-slate-400 mb-1">{msg.sender?.name}</p>
                   )}
                   {mine ? renderMessageContent(msg.content) : renderReceivedMessageContent(msg.content)}
+                  <p className={`text-[10px] mt-1 text-right ${mine ? 'text-white/70' : 'text-slate-400'}`}>
+                    {messageTime(msg.createdAt)}{mine && !isGroupSelected && msg.readAt ? ' · Seen' : ''}
+                  </p>
                 </div>
               )
             })}
+            {messages.length === 0 && activeChatId && (
+              <p className="text-sm text-slate-400 text-center py-10">No messages yet. Say hello 👋</p>
+            )}
           </div>
 
           <div className="pt-3 lg:pt-4 border-t border-slate-100 flex items-center gap-2 lg:gap-3">
@@ -250,7 +293,7 @@ export default function MessagingWorkspace({ embedded = false }) {
               onChange={(e) => setContent(e.target.value)}
               placeholder="Type your message..."
               className="form-input text-sm rounded-full px-4"
-              onKeyDown={(e) => { if (e.key === 'Enter') onSend() }}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) onSend() }}
             />
             <button className="btn-primary shrink-0 p-2.5 lg:px-4 lg:py-2.5 rounded-full flex items-center gap-1.5" type="button" onClick={onSend} disabled={sendMutation.isPending || !content.trim()}>
               <FiSend size={16} /> <span className="hidden lg:inline">Send</span>

@@ -24,6 +24,29 @@ function letterAuditSnapshot(doc) {
   };
 }
 
+/** Next free LTR-YYYY-NNNNN reference (counting documents re-used numbers after a delete). */
+async function nextLetterRef() {
+  const y = new Date().getFullYear();
+  const prefix = `LTR-${y}-`;
+  const last = await Letter.find({ letterRef: new RegExp(`^${prefix}\\d+$`) })
+    .select('letterRef').sort({ letterRef: -1 }).limit(1).lean();
+  const n = last.length ? parseInt(last[0].letterRef.slice(prefix.length), 10) || 0 : 0;
+  return `${prefix}${String(n + 1).padStart(5, '0')}`;
+}
+
+/** Can this user open this letter? Admin/manager (managers: own team), the employee it was issued to, or the client. */
+async function canViewLetter(user, letter) {
+  if (['admin', 'owner', 'superadmin', 'director'].includes(user.role) || isTopManagerOrAdmin(user)) return true;
+  if (user.role === 'manager') {
+    if (String(letter.issuedBy?._id || letter.issuedBy) === String(user._id)) return true;
+    const scope = await getManagerScope(user);
+    return scope.employeeIds.some((id) => String(id) === String(letter.employee?._id || letter.employee));
+  }
+  if (user.role === 'client') return String(letter.client?._id || letter.client) === String(user._id);
+  const emp = await resolveEmployeeForUser(user);
+  return Boolean(emp && String(letter.employee?._id || letter.employee) === String(emp._id) && letter.approvalStatus !== 'pending');
+}
+
 async function getCompany() {
   const s = await SiteSetting.findOne().lean();
   const logo = s?.logoUrl ? toRelativeUploadUrl(s.logoUrl) : '';
@@ -180,10 +203,8 @@ exports.generateLetter = async (req, res, next) => {
 
     // Pre-generate letterRef if not explicitly provided so content and structuredData get the actual ref
     let letterRef = data.letterRef;
-    if (!letterRef || letterRef.includes('XXXX')) {
-      const y = new Date().getFullYear();
-      const count = await Letter.countDocuments();
-      letterRef = `LTR-${y}-${String(count + 1).padStart(5, '0')}`;
+    if (!letterRef || letterRef.includes('XXXX') || (await Letter.exists({ letterRef }))) {
+      letterRef = await nextLetterRef();
     }
 
     let structuredData = data.structuredData || null;
@@ -237,14 +258,15 @@ exports.generateLetter = async (req, res, next) => {
       userAgent: req.get('user-agent') || '',
     });
 
-    if (employee && employee.userId) {
+    // A letter waiting for approval is not visible to the employee yet — tell them once it is approved
+    if (employee && employee.userId && letter.approvalStatus !== 'pending') {
       await createNotification({
         recipient: employee.userId._id,
         title: 'New Letter Issued',
         message: `A new ${typeLabels[type] || type} letter has been issued to you.`,
         type: 'letter',
-        link: '/employee/letters'
-      });
+        link: '/developer/letters'
+      }).catch(() => {});
     }
 
     res.status(201).json({ success: true, letter: populated });
@@ -291,8 +313,12 @@ exports.getLetter = async (req, res, next) => {
   try {
     const letter = await Letter.findById(req.params.id)
       .populate({ path: 'employee', populate: { path: 'userId', select: 'name email' } })
+      .populate('client', 'name email')
       .populate('issuedBy', 'name');
     if (!letter) return res.status(404).json({ success: false, message: 'Letter not found' });
+    if (!(await canViewLetter(req.user, letter))) {
+      return res.status(403).json({ success: false, message: 'You do not have access to this letter' });
+    }
     res.json({ success: true, letter });
   } catch (err) { next(err); }
 };
@@ -303,7 +329,8 @@ exports.getMyLetters = async (req, res, next) => {
   try {
     const employee = await resolveEmployeeForUser(req.user);
     if (!employee) return res.status(404).json({ success: false, message: 'Employee not found' });
-    const letters = await Letter.find({ employee: employee._id }).sort({ createdAt: -1 });
+    // Letters still waiting for approval are not shown to the employee yet.
+    const letters = await Letter.find({ employee: employee._id, approvalStatus: { $ne: 'pending' } }).sort({ createdAt: -1 });
     res.json({ success: true, letters });
   } catch (err) { next(err); }
 };
@@ -314,6 +341,9 @@ exports.updateLetter = async (req, res, next) => {
   try {
     const prev = await Letter.findById(req.params.id).lean();
     if (!prev) return res.status(404).json({ success: false, message: 'Letter not found' });
+    if (!(await canViewLetter(req.user, prev))) {
+      return res.status(403).json({ success: false, message: 'This letter is outside your team' });
+    }
 
     const { title, content, type, approvalStatus, signatures, structuredData } = req.body;
     const update = {
@@ -337,9 +367,19 @@ exports.updateLetter = async (req, res, next) => {
       };
     }
     const letter = await Letter.findByIdAndUpdate(req.params.id, update, { new: true, runValidators: true })
-      .populate({ path: 'employee', populate: { path: 'userId', select: 'name email' } })
+      .populate({ path: 'employee', populate: { path: 'userId', select: 'name email role' } })
       .populate('issuedBy', 'name');
     if (!letter) return res.status(404).json({ success: false, message: 'Letter not found' });
+
+    if (prev.approvalStatus === 'pending' && letter.approvalStatus !== 'pending' && letter.employee?.userId?._id) {
+      await createNotification({
+        recipient: letter.employee.userId._id,
+        title: 'New Letter Issued',
+        message: `A new ${letter.title || 'letter'} has been issued to you.`,
+        type: 'letter',
+        link: '/developer/letters',
+      }).catch(() => {});
+    }
 
     const afterDoc = letter.toObject ? letter.toObject() : letter;
     await createAuditLog({

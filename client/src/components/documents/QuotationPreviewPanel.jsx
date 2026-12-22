@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, useEffect } from 'react'
-import { FiPrinter, FiSave, FiSend, FiDownload } from 'react-icons/fi'
+import { FiPrinter, FiSave, FiSend, FiDownload, FiZoomIn, FiZoomOut } from 'react-icons/fi'
 import QuotationPrintBody from './QuotationPrintBody'
 import { printHtmlContent } from '../../lib/documentPrint'
 import {
@@ -9,6 +9,13 @@ import {
 } from '../../lib/quotationPrintLayout'
 
 const DOC_WIDTH_PX = 794
+const ZOOM_STEPS = [50, 75, 90, 100, 110, 125, 150, 175, 200]
+const PAPER_SIZES = [
+  { value: 'a4', label: 'A4' },
+  { value: 'a5', label: 'A5' },
+  { value: 'letter', label: 'Letter' },
+  { value: 'legal', label: 'Legal' },
+]
 
 export default function QuotationPreviewPanel({
   quotation,
@@ -32,7 +39,8 @@ export default function QuotationPreviewPanel({
   const docRef = useRef(null)
   const [fitScale, setFitScale] = useState(1)
   const [docHeight, setDocHeight] = useState(0)
-  const [zoomMode, setZoomMode] = useState('fit') // 'fit' | '100'
+  const [zoomMode, setZoomMode] = useState('fit') // 'fit' | zoom percent (number)
+  const [paperSize, setPaperSize] = useState('a4')
 
   useEffect(() => {
     if (!scrollRef.current) return
@@ -68,7 +76,16 @@ export default function QuotationPreviewPanel({
     return () => ro.disconnect()
   }, [layout, mergedQuotation])
 
-  const effectiveScale = zoomMode === '100' ? 1 : fitScale
+  const effectiveScale = zoomMode === 'fit' ? fitScale : zoomMode / 100
+  const zoomPercent = Math.round(effectiveScale * 100)
+  const zoomOut = () => {
+    const next = [...ZOOM_STEPS].reverse().find((z) => z < zoomPercent)
+    if (next) setZoomMode(next)
+  }
+  const zoomIn = () => {
+    const next = ZOOM_STEPS.find((z) => z > zoomPercent)
+    if (next) setZoomMode(next)
+  }
   const scaledWidth = Math.round(DOC_WIDTH_PX * effectiveScale)
   const scaledHeight = docHeight > 0 ? Math.ceil(docHeight * effectiveScale) : 'auto'
 
@@ -102,9 +119,20 @@ export default function QuotationPreviewPanel({
                 </button>
               )}
               {onDownloadPdf && q._id && (
-                <button type="button" className="btn-outline btn-xs sm:btn-sm gap-1" onClick={() => onDownloadPdf(q._id)}>
-                  <FiDownload size={13} /> <span className="hidden sm:inline">PDF</span>
-                </button>
+                <div className="flex items-center">
+                  <button type="button" className="btn-outline btn-xs sm:btn-sm gap-1 rounded-r-none" onClick={() => onDownloadPdf(q._id, paperSize)}>
+                    <FiDownload size={13} /> <span className="hidden sm:inline">PDF</span>
+                  </button>
+                  <select
+                    value={paperSize}
+                    onChange={(e) => setPaperSize(e.target.value)}
+                    title="PDF paper size"
+                    aria-label="PDF paper size"
+                    className="h-full border border-l-0 border-slate-300 rounded-r-lg bg-white text-xs font-semibold text-slate-700 px-1.5 py-1 sm:py-1.5 focus:outline-none focus:ring-1 focus:ring-secondary"
+                  >
+                    {PAPER_SIZES.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+                  </select>
+                </div>
               )}
               <button type="button" className="btn-primary btn-xs sm:btn-sm gap-1" onClick={handlePrint}>
                 <FiPrinter size={13} /> <span className="hidden sm:inline">Print</span>
@@ -133,13 +161,33 @@ export default function QuotationPreviewPanel({
           </button>
           <button
             type="button"
-            onClick={() => setZoomMode('100')}
-            className={`px-2 py-1 text-xs font-semibold rounded transition-colors ${
-              zoomMode === '100' ? 'bg-secondary text-white shadow-2xs' : 'text-slate-600 hover:text-slate-900'
-            }`}
-            title="View at 100% actual size"
+            onClick={zoomOut}
+            disabled={zoomPercent <= ZOOM_STEPS[0]}
+            className="p-1 text-slate-600 hover:text-slate-900 rounded disabled:opacity-40"
+            title="Zoom out"
+            aria-label="Zoom out"
           >
-            100%
+            <FiZoomOut size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoomMode(100)}
+            className={`min-w-[3rem] px-1.5 py-1 text-xs font-semibold rounded transition-colors tabular-nums ${
+              zoomMode !== 'fit' ? 'bg-secondary text-white shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+            }`}
+            title="Reset to 100% actual size"
+          >
+            {zoomPercent}%
+          </button>
+          <button
+            type="button"
+            onClick={zoomIn}
+            disabled={zoomPercent >= ZOOM_STEPS[ZOOM_STEPS.length - 1]}
+            className="p-1 text-slate-600 hover:text-slate-900 rounded disabled:opacity-40"
+            title="Zoom in"
+            aria-label="Zoom in"
+          >
+            <FiZoomIn size={14} />
           </button>
         </div>
       </div>

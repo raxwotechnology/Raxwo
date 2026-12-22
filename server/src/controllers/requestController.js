@@ -38,6 +38,7 @@ exports.submitRequest = async (req, res, next) => {
         message: `${req.user.name} submitted a ${type || 'general'} request: "${subject}"`,
         type: 'system',
         link: '/manager/requests',
+        email: false, // request email is sent below
       }).catch(() => {});
     }
     // Email managers
@@ -129,6 +130,7 @@ exports.approveRequest = async (req, res, next) => {
         message: `Your request "${request.subject}" has been approved by ${req.user.name}.`,
         type: 'system',
         link: `/${request.employeeRole}/requests`,
+        email: false, // decision email is sent below
       }).catch(() => {});
       if (empUser?.email) {
         emailService.sendRequestDecisionEmail(empUser.email, empUser.name, request.subject, newStatus, note)
@@ -182,6 +184,7 @@ exports.rejectRequest = async (req, res, next) => {
         message: `Your request "${request.subject}" was rejected${reason ? ': ' + reason : '.'}`,
         type: 'system',
         link: `/${request.employeeRole}/requests`,
+        email: false, // decision email is sent below
       }).catch(() => {});
       if (empUser?.email) {
         emailService.sendRequestDecisionEmail(empUser.email, empUser.name, request.subject, 'rejected', reason)

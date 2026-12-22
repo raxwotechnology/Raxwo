@@ -421,7 +421,7 @@ export async function downloadLetterPdf(opts, filenameBase = 'letter') {
     }, { responseType: 'text' })
     const finalHtml = typeof res.data === 'string' ? res.data : await res.data.text()
     
-    await htmlStringToPdfDownload(finalHtml, filenameBase, { fitToOnePage, letterScale })
+    return await htmlStringToPdfDownload(finalHtml, filenameBase, { fitToOnePage, letterScale })
   } catch (err) {
     console.error('Letter PDF Generation Error:', err)
     throw err

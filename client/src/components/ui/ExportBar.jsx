@@ -5,7 +5,7 @@ import { FiDownload, FiPrinter, FiX, FiCheck, FiFileText } from 'react-icons/fi'
 import toast from 'react-hot-toast'
 import { useSiteBranding } from '../../hooks/useSiteBranding'
 import { buildCompanyFromSettings } from '../../lib/companyBranding'
-import { drawQuotationStylePdfHeader, drawPdfReportMeta } from '../../lib/exportPdfHeader'
+import { downloadTableReportPdf } from '../../lib/reportPdf'
 /**
  * ExportBar — PDF, Excel, and Print export buttons with preview confirmation modal
  *
@@ -31,7 +31,7 @@ const ExportBar = forwardRef(({
   const [modal, setModal] = useState(null) // null | 'pdf' | 'excel'
 
   useImperativeHandle(ref, () => ({
-    exportPDF: () => setModal('pdf'),
+    exportPDF: () => openPDF(),
     exportExcel: () => setModal('excel'),
     print: () => handlePrint(),
   }))
@@ -45,53 +45,27 @@ const ExportBar = forwardRef(({
   const { settings } = useSiteBranding()
   const company = buildCompanyFromSettings(settings)
 
-  // ── Built-in PDF export via jsPDF + jsPDF-autoTable ────────────────────────
+  // ── Built-in PDF export: opens the PDF options dialog (page setup + preview) ──
   const doPDF = async () => {
     try {
-      const { default: jsPDF } = await import('jspdf')
-      const { default: autoTable } = await import('jspdf-autotable')
-      const doc = new jsPDF({ orientation: 'landscape' })
-      const pageWidth = doc.internal.pageSize.width
-      const headerEnd = await drawQuotationStylePdfHeader(doc, company, { pageWidth })
-      const contentY = drawPdfReportMeta(doc, {
+      const cell = (v) => (v === null || v === undefined ? '' : (typeof v === 'object' ? '' : String(v)))
+      const downloaded = await downloadTableReportPdf({
+        company,
         title,
         filterSummary,
-        recordCount: data.length,
-        startY: headerEnd,
-      })
-
-      autoTable(doc, {
-        startY: contentY,
-        head: [columns.map(c => c.header)],
-        body: data.map(row => columns.map(c =>
-          typeof c.accessor === 'function' ? c.accessor(row) : (row[c.accessor] ?? '')
+        headers: columns.map(c => c.header),
+        rows: data.map(row => columns.map(c =>
+          cell(typeof c.accessor === 'function' ? c.accessor(row) : row[c.accessor])
         )),
-        styles: { fontSize: 9, cellPadding: 4, lineColor: [226, 232, 240], lineWidth: 0.3 },
-        headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 8.5, cellPadding: 5 },
-        alternateRowStyles: { fillColor: [248, 250, 252] },
-        bodyStyles: { textColor: [51, 65, 85] },
-        didDrawPage: (d) => {
-          const pageCount = doc.internal.getNumberOfPages()
-          const pw = doc.internal.pageSize.width
-          const ph = doc.internal.pageSize.height
-          // Footer line
-          doc.setDrawColor(226, 232, 240)
-          doc.setLineWidth(0.3)
-          doc.line(14, ph - 14, pw - 14, ph - 14)
-          doc.setFontSize(7.5)
-          doc.setTextColor(148, 163, 184)
-          doc.text(`Page ${d.pageNumber} of ${pageCount}`, pw - 14, ph - 8, { align: 'right' })
-          doc.text(company?.name || '', 14, ph - 8)
-        },
       })
-
-      doc.save(`${title.replace(/\s+/g, '_')}_${new Date().toISOString().split('T')[0]}.pdf`)
-      toast.success('PDF exported')
+      if (downloaded) toast.success('PDF exported')
     } catch (e) {
       console.error(e)
-      toast.error('PDF export failed — ensure jspdf and jspdf-autotable are installed')
+      toast.error('PDF export failed')
     }
   }
+
+  const openPDF = () => { onExportPDF ? onExportPDF() : doPDF() }
 
   // ── Built-in Excel export via xlsx / SheetJS ───────────────────────────────
   const doExcel = async () => {
@@ -120,8 +94,7 @@ const ExportBar = forwardRef(({
   }
 
   const handleConfirm = () => {
-    if (modal === 'pdf') { onExportPDF ? onExportPDF() : doPDF() }
-    else { onExportExcel ? onExportExcel() : doExcel() }
+    onExportExcel ? onExportExcel() : doExcel()
     setModal(null)
   }
 
@@ -133,7 +106,7 @@ const ExportBar = forwardRef(({
         <div className="flex items-center gap-1.5 flex-nowrap shrink-0">
           <button
             type="button"
-            onClick={() => setModal('pdf')}
+            onClick={openPDF}
             className="btn-export bg-red-600 hover:bg-red-700 text-white"
           >
             <FiFileText size={12} />

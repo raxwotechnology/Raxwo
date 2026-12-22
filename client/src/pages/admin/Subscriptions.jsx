@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import api from '../../lib/api'
@@ -9,7 +9,8 @@ import toast from 'react-hot-toast'
 import {
   FiPlus, FiSearch, FiEdit2, FiTrash2, FiFileText,
   FiLink, FiServer, FiAlertCircle, FiDollarSign, FiX, FiList, FiEye, FiExternalLink,
-  FiMail, FiMessageSquare, FiUsers, FiCheck, FiPauseCircle, FiPlayCircle
+  FiMail, FiMessageSquare, FiUsers, FiCheck, FiPauseCircle, FiPlayCircle,
+  FiTrendingUp, FiClock, FiAlertTriangle, FiRepeat, FiActivity, FiCheckCircle, FiChevronDown, FiSend
 } from 'react-icons/fi'
 import { motion, AnimatePresence } from 'framer-motion'
 import ExportBar from '../../components/ui/ExportBar'
@@ -68,6 +69,165 @@ function Modal({ open, onClose, title, children, footer, maxWidth = 'max-w-3xl' 
 }
 
 /* ─── Main Component ────────────────────────────────────── */
+// Summary card for the top of the page: white card, coloured icon, large figure
+const SUMMARY_TONES = {
+  green: 'bg-emerald-50 text-emerald-600 ring-emerald-100',
+  blue: 'bg-sky-50 text-sky-600 ring-sky-100',
+  red: 'bg-red-50 text-red-600 ring-red-100',
+  navy: 'bg-slate-100 text-slate-700 ring-slate-200',
+}
+
+function SummaryCard({ label, amount, count, tone, icon: Icon, sub, alert = false }) {
+  return (
+    <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-md transition-shadow flex items-start gap-4 min-w-0">
+      <div className={`w-11 h-11 rounded-xl ring-1 flex items-center justify-center shrink-0 ${SUMMARY_TONES[tone]}`}>
+        <Icon size={20} />
+      </div>
+      <div className="min-w-0">
+        <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{label}</p>
+        <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums truncate">
+          {count !== undefined ? (
+            Number(count || 0).toLocaleString()
+          ) : (
+            <><span className="text-sm font-semibold text-slate-400 mr-1">LKR</span>{Number(amount || 0).toLocaleString()}</>
+          )}
+        </p>
+        <p className={`mt-1 text-xs font-medium truncate ${alert ? 'text-red-600' : 'text-slate-400'}`}>{sub}</p>
+      </div>
+    </div>
+  )
+}
+
+// Row action: send this subscription's payment history to the client by Email / SMS
+const ROW_SEND_OPTIONS = [
+  { key: 'email', label: 'Email', methods: ['email'], icon: FiMail, tone: 'text-blue-600' },
+  { key: 'sms', label: 'SMS', methods: ['sms'], icon: FiMessageSquare, tone: 'text-emerald-600' },
+  { key: 'both', label: 'Email + SMS', methods: ['email', 'sms'], icon: FiSend, tone: 'text-indigo-600' },
+]
+
+function RowSendMenu({ sub }) {
+  const [open, setOpen] = useState(false)
+  const [pos, setPos] = useState({ top: 0, left: 0 })
+  const [sending, setSending] = useState(null)
+  const btnRef = useRef(null)
+  const menuRef = useRef(null)
+  const client = sub.client || {}
+
+  // Place the menu under the button (or above it when there is no room below)
+  const placeMenu = () => {
+    const r = btnRef.current?.getBoundingClientRect()
+    if (!r) return false
+    if (r.bottom < 0 || r.top > window.innerHeight) return false
+    const width = 224
+    const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8))
+    const below = r.bottom + 6
+    const top = below + 210 > window.innerHeight ? Math.max(8, r.top - 6 - 200) : below
+    setPos({ top, left })
+    return true
+  }
+
+  useEffect(() => {
+    if (!open) return
+    const close = (e) => {
+      if (e.type === 'keydown' && e.key !== 'Escape') return
+      if (e.type === 'mousedown' && (menuRef.current?.contains(e.target) || btnRef.current?.contains(e.target))) return
+      setOpen(false)
+    }
+    // Follow the button while the page scrolls; close once it leaves the screen
+    const onScroll = () => { if (!placeMenu()) setOpen(false) }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', close)
+    window.addEventListener('scroll', onScroll, true)
+    window.addEventListener('resize', onScroll)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', close)
+      window.removeEventListener('scroll', onScroll, true)
+      window.removeEventListener('resize', onScroll)
+    }
+  }, [open])
+
+  const toggle = () => {
+    if (!open) placeMenu()
+    setOpen((o) => !o)
+  }
+
+  const send = async (opt) => {
+    if (opt.methods.includes('email') && !client.email && !(opt.methods.includes('sms') && client.phone)) {
+      toast.error('This client has no email address'); return
+    }
+    if (opt.methods.includes('sms') && !client.phone && !(opt.methods.includes('email') && client.email)) {
+      toast.error('This client has no phone number'); return
+    }
+    setSending(opt.key)
+    try {
+      await api.post(`/subscriptions/${sub._id}/send-history`, { methods: opt.methods })
+      const sent = opt.methods.filter((m) => (m === 'email' ? client.email : client.phone))
+      const label = sent.map((m) => (m === 'email' ? 'Email' : 'SMS')).join(' + ')
+      toast.success(`Payment history sent to ${client.name || 'client'} via ${label}`)
+      setOpen(false)
+    } catch (e) {
+      toast.error(e.response?.data?.message || 'Send failed')
+    } finally {
+      setSending(null)
+    }
+  }
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        onClick={toggle}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className={`p-1.5 rounded-lg text-sky-600 hover:bg-sky-50 ${open ? 'bg-sky-50' : ''}`}
+        title="Send to client (Email / SMS)"
+      >
+        <FiSend size={14} />
+      </button>
+      {open && createPortal(
+        <div
+          ref={menuRef}
+          role="menu"
+          style={{ position: 'fixed', top: pos.top, left: pos.left, width: 224 }}
+          className="z-[1000] bg-white rounded-xl shadow-xl border border-slate-200 py-1.5 text-left"
+        >
+          <div className="px-3 pt-1 pb-2 border-b border-slate-100">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Send payment history</p>
+            <p className="text-xs text-slate-600 truncate" title={client.name}>{client.name || 'Client'}</p>
+          </div>
+          {ROW_SEND_OPTIONS.map((opt) => {
+            const Icon = opt.icon
+            const hint = opt.key === 'email' ? (client.email || 'No email address')
+              : opt.key === 'sms' ? (client.phone || 'No phone number')
+              : 'Both channels'
+            const missing = (opt.key === 'email' && !client.email) || (opt.key === 'sms' && !client.phone)
+              || (opt.key === 'both' && !client.email && !client.phone)
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                role="menuitem"
+                disabled={!!sending || missing}
+                onClick={() => send(opt)}
+                className="w-full flex items-center gap-2.5 px-3 py-2 text-left hover:bg-slate-50 disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <Icon size={14} className={`shrink-0 ${opt.tone}`} />
+                <span className="flex-1 min-w-0">
+                  <span className="block text-sm font-medium text-slate-700">{sending === opt.key ? 'Sending…' : opt.label}</span>
+                  <span className="block text-[11px] text-slate-400 truncate">{hint}</span>
+                </span>
+              </button>
+            )
+          })}
+        </div>,
+        document.body
+      )}
+    </>
+  )
+}
+
 export default function AdminSubscriptions() {
   const qc = useQueryClient()
   const [showForm, setShowForm] = useState(false)
@@ -183,6 +343,12 @@ export default function AdminSubscriptions() {
     ))
   }
   const [paymentTab, setPaymentTab] = useState('all') // 'all' | 'paid' | 'unpaid' | 'overdue'
+  // Client Payment Summaries: no inner scroll box (it trapped page scrolling);
+  // show a few clients, with search, "Show all" and collapse instead.
+  const CLIENTS_PREVIEW = 5
+  const [summariesOpen, setSummariesOpen] = useState(true)
+  const [clientSearch, setClientSearch] = useState('')
+  const [showAllClients, setShowAllClients] = useState(false)
 
   useEffect(() => {
     // Throttle to once per 5 minutes per session to avoid slow blocking request on every mount
@@ -556,222 +722,197 @@ export default function AdminSubscriptions() {
         </div>
       </div>
 
-      {/* KPI Cards — Categorized Figures */}
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        {analyticsViewMode === 'monthly' ? (
-          [
-            { label: 'Monthly Collected', value: `LKR ${(overview.monthlyCollected || 0).toLocaleString()}`, cls: 'kpi-green', sub: selectedMonth ? `Month: ${selectedMonth}` : 'Current Month' },
-            { label: 'Pending Payments', value: `LKR ${(overview.pendingPayments || 0).toLocaleString()}`, cls: 'kpi-blue', sub: `Expected: LKR ${(overview.totalMRR || 0).toLocaleString()}` },
-            { label: 'Overdue Payments', value: `LKR ${(overview.overduePayments || 0).toLocaleString()}`, cls: 'kpi-red', sub: `${overview.overdueCount || 0} Overdue Subscriptions` },
-            { label: 'Total Collected', value: `LKR ${(overview.totalCollected || 0).toLocaleString()}`, cls: 'kpi-navy', sub: 'All-time Revenue' },
-          ].map(({ label, value, cls, sub }) => (
-            <div key={label} className={`kpi-card ${cls}`}>
-              <p className="text-xs uppercase text-slate-500 font-medium">{label}</p>
-              <p className="text-2xl font-bold text-primary mt-1">{value}</p>
-              <p className="text-[11px] text-slate-400 font-medium mt-1">{sub}</p>
-            </div>
-          ))
-        ) : (
-          [
-            { label: 'Monthly MRR', value: `LKR ${(overview.totalMRR || 0).toLocaleString()}`, cls: 'kpi-blue', sub: 'Monthly Recurring' },
-            { label: 'Total Overdue', value: `LKR ${(overview.totalOverdue || 0).toLocaleString()}`, cls: 'kpi-red', sub: `${overview.overdueCount || 0} Overdue Subscriptions` },
-            { label: 'Total Collected', value: `LKR ${(overview.totalCollected || 0).toLocaleString()}`, cls: 'kpi-green', sub: 'All-time Income' },
-            { label: 'Active Subs', value: overview.activeCount || 0, cls: 'kpi-navy', sub: 'Active Contracts' },
-          ].map(({ label, value, cls, sub }) => (
-            <div key={label} className={`kpi-card ${cls}`}>
-              <p className="text-xs uppercase text-slate-500 font-medium">{label}</p>
-              <p className="text-2xl font-bold text-primary mt-1">{value}</p>
-              <p className="text-[11px] text-slate-400 font-medium mt-1">{sub}</p>
-            </div>
-          ))
-        )}
+      {/* Summary cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        {(analyticsViewMode === 'monthly'
+          ? [
+            { label: 'Monthly Collected', amount: overview.monthlyCollected, tone: 'green', icon: FiTrendingUp, sub: selectedMonth ? `Month: ${selectedMonth}` : 'Current month' },
+            { label: 'Pending Payments', amount: overview.pendingPayments, tone: 'blue', icon: FiClock, sub: `Expected: LKR ${(overview.totalMRR || 0).toLocaleString()}` },
+            { label: 'Overdue Payments', amount: overview.overduePayments, tone: 'red', icon: FiAlertTriangle, sub: `${overview.overdueCount || 0} overdue subscription${overview.overdueCount === 1 ? '' : 's'}`, alert: (overview.overdueCount || 0) > 0 },
+            { label: 'Total Collected', amount: overview.totalCollected, tone: 'navy', icon: FiCheckCircle, sub: 'All-time revenue' },
+          ]
+          : [
+            { label: 'Monthly MRR', amount: overview.totalMRR, tone: 'blue', icon: FiRepeat, sub: 'Monthly recurring revenue' },
+            { label: 'Total Overdue', amount: overview.totalOverdue, tone: 'red', icon: FiAlertTriangle, sub: `${overview.overdueCount || 0} overdue subscription${overview.overdueCount === 1 ? '' : 's'}`, alert: (overview.overdueCount || 0) > 0 },
+            { label: 'Total Collected', amount: overview.totalCollected, tone: 'green', icon: FiTrendingUp, sub: 'All-time income' },
+            { label: 'Active Subscriptions', count: overview.activeCount, tone: 'navy', icon: FiActivity, sub: 'Active contracts' },
+          ]
+        ).map((card) => <SummaryCard key={card.label} {...card} />)}
       </div>
 
-      {/* Client Payment Summaries — Premium Redesign */}
-      {clientSummaries.length > 0 && (
-        <div className="rounded-2xl overflow-hidden" style={{ background: 'linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%)', border: '1px solid rgba(148,163,184,0.18)' }}>
-          {/* Header */}
-          <div className="px-6 py-5 flex flex-wrap items-center justify-between gap-4" style={{ background: 'linear-gradient(135deg, #1e293b 0%, #334155 100%)' }}>
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ background: 'linear-gradient(135deg, #6366f1, #8b5cf6)' }}>
-                <FiUsers className="text-white" size={20} />
-              </div>
-              <div>
-                <h3 className="text-base font-bold text-white tracking-tight">Client Payment Summaries</h3>
-                <p className="text-xs text-slate-300 mt-0.5">Select subscriptions and send payment history via email or SMS</p>
-              </div>
-            </div>
-            <div className="flex gap-2 flex-wrap">
-              <button
-                type="button"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-all duration-200"
-                style={{ background: 'rgba(255,255,255,0.1)', color: '#e2e8f0', backdropFilter: 'blur(8px)', border: '1px solid rgba(255,255,255,0.15)' }}
-                disabled={!selectedSubIds.length || bulkSending}
-                onClick={() => bulkSend(['email'])}
-                onMouseEnter={e => { e.currentTarget.style.background = 'rgba(255,255,255,0.2)' }}
-                onMouseLeave={e => { e.currentTarget.style.background = 'rgba(255,255,255,0.1)' }}
-              >
-                <FiMail size={13} /> Email ({selectedSubIds.length})
-              </button>
-              <button
-                type="button"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-all duration-200"
-                style={{ background: 'rgba(255,255,255,0.1)', color: '#e2e8f0', backdropFilter: 'blur(8px)', border: '1px solid rgba(255,255,255,0.15)' }}
-                disabled={!selectedSubIds.length || bulkSending}
-                onClick={() => bulkSend(['sms'])}
-                onMouseEnter={e => { e.currentTarget.style.background = 'rgba(255,255,255,0.2)' }}
-                onMouseLeave={e => { e.currentTarget.style.background = 'rgba(255,255,255,0.1)' }}
-              >
-                <FiMessageSquare size={13} /> SMS
-              </button>
-              <button
-                type="button"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-lg transition-all duration-200"
-                style={{ background: 'linear-gradient(135deg, #6366f1, #8b5cf6)', color: '#fff', border: 'none', boxShadow: '0 2px 8px rgba(99,102,241,0.35)' }}
-                disabled={!selectedSubIds.length || bulkSending}
-                onClick={() => bulkSend(['email', 'sms'])}
-                onMouseEnter={e => { e.currentTarget.style.transform = 'translateY(-1px)'; e.currentTarget.style.boxShadow = '0 4px 14px rgba(99,102,241,0.45)' }}
-                onMouseLeave={e => { e.currentTarget.style.transform = 'translateY(0)'; e.currentTarget.style.boxShadow = '0 2px 8px rgba(99,102,241,0.35)' }}
-              >
-                Email + SMS
-              </button>
-            </div>
-          </div>
+      {/* Client Payment Summaries */}
+      {clientSummaries.length > 0 && (() => {
+        const q = clientSearch.trim().toLowerCase()
+        const matching = clientSummaries
+          .filter((cs) => !q || cs.client?.name?.toLowerCase().includes(q) || cs.client?.email?.toLowerCase().includes(q)
+            || cs.subscriptions.some((s) => s.title?.toLowerCase().includes(q)))
+          .sort((a, b) => (b.overdueAmount || 0) - (a.overdueAmount || 0)) // clients with overdue first
+        const visible = showAllClients ? matching : matching.slice(0, CLIENTS_PREVIEW)
+        const totalCollected = clientSummaries.reduce((sum, cs) => sum + Number(cs.totalPaid || 0), 0)
+        const overdueClients = clientSummaries.filter((cs) => cs.overdueAmount > 0).length
+        const sendDisabled = !selectedSubIds.length || bulkSending
 
-          {/* Client Cards */}
-          <div className="p-4 grid gap-3 max-h-[480px] overflow-y-auto" style={{ scrollbarWidth: 'thin' }}>
-            {clientSummaries.map((cs) => {
-              const ids = cs.subscriptions.map((s) => s._id)
-              const allSelected = ids.length > 0 && ids.every((id) => selectedSubIds.includes(id))
-              const someSelected = ids.some((id) => selectedSubIds.includes(id))
-              const paidPct = cs.totalDue > 0 ? Math.min(100, Math.round((cs.totalPaid / cs.totalDue) * 100)) : 0
-              const initials = (cs.client?.name || '?').split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2)
-              const hasOverdue = cs.overdueAmount > 0
+        return (
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm">
+            {/* Header */}
+            <div className={`px-5 py-4 flex flex-wrap items-center justify-between gap-3 ${summariesOpen ? 'border-b border-slate-100' : ''}`}>
+              <button
+                type="button"
+                onClick={() => setSummariesOpen((o) => !o)}
+                className="flex items-center gap-3 text-left min-w-0"
+                aria-expanded={summariesOpen}
+              >
+                <div className="w-10 h-10 rounded-xl ring-1 ring-indigo-100 bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                  <FiUsers size={18} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                    Client Payment Summaries
+                    <FiChevronDown size={16} className={`text-slate-400 transition-transform ${summariesOpen ? 'rotate-180' : ''}`} />
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {clientSummaries.length} client{clientSummaries.length === 1 ? '' : 's'} · LKR {totalCollected.toLocaleString()} collected
+                    {overdueClients > 0 && <span className="text-red-600 font-medium"> · {overdueClients} with overdue</span>}
+                  </p>
+                </div>
+              </button>
 
-              return (
-                <motion.div
-                  key={cs.client?._id || cs.client?.email}
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.25 }}
-                  className="rounded-xl overflow-hidden transition-all duration-200"
-                  style={{
-                    background: '#fff',
-                    border: hasOverdue ? '1px solid rgba(239,68,68,0.2)' : '1px solid rgba(148,163,184,0.15)',
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.04), 0 1px 2px rgba(0,0,0,0.03)',
-                  }}
-                  onMouseEnter={e => { e.currentTarget.style.boxShadow = '0 4px 12px rgba(0,0,0,0.08), 0 2px 4px rgba(0,0,0,0.04)'; e.currentTarget.style.transform = 'translateY(-1px)' }}
-                  onMouseLeave={e => { e.currentTarget.style.boxShadow = '0 1px 3px rgba(0,0,0,0.04), 0 1px 2px rgba(0,0,0,0.03)'; e.currentTarget.style.transform = 'translateY(0)' }}
-                >
-                  {/* Client Header Row */}
-                  <div className="p-4 flex items-center gap-3">
+              {summariesOpen && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <FiSearch className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" size={13} />
                     <input
-                      type="checkbox"
-                      className="w-4 h-4 rounded-md accent-indigo-500 cursor-pointer shrink-0"
-                      checked={allSelected}
-                      ref={(el) => { if (el) el.indeterminate = someSelected && !allSelected }}
-                      onChange={() => toggleClientSelection(cs)}
+                      value={clientSearch}
+                      onChange={(e) => setClientSearch(e.target.value)}
+                      placeholder="Search client…"
+                      className="form-input !py-1.5 !pl-8 text-xs w-44"
                     />
-                    {/* Avatar */}
-                    <div
-                      className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 text-sm font-bold text-white"
-                      style={{ background: hasOverdue ? 'linear-gradient(135deg, #ef4444, #f97316)' : 'linear-gradient(135deg, #6366f1, #06b6d4)' }}
-                    >
-                      {initials}
-                    </div>
-                    {/* Info */}
-                    <div className="flex-1 min-w-0">
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                          <p className="font-bold text-slate-800 text-sm leading-tight">{cs.client?.name}</p>
-                          <p className="text-[11px] text-slate-400 mt-0.5 truncate">{cs.client?.email}</p>
-                        </div>
-                        <div className="flex items-center gap-3 text-xs shrink-0">
-                          <div className="text-right">
-                            <p className="text-slate-400 text-[10px] uppercase tracking-wider font-medium">Collected</p>
-                            <p className="font-bold text-emerald-600">LKR {Number(cs.totalPaid || 0).toLocaleString()}</p>
-                          </div>
-                          {hasOverdue && (
-                            <div className="text-right">
-                              <p className="text-slate-400 text-[10px] uppercase tracking-wider font-medium">Overdue</p>
-                              <p className="font-bold text-red-500">LKR {Number(cs.overdueAmount).toLocaleString()}</p>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                      {/* Progress Bar */}
-                      <div className="mt-2.5 flex items-center gap-2">
-                        <div className="flex-1 h-1.5 rounded-full overflow-hidden" style={{ background: '#f1f5f9' }}>
-                          <motion.div
-                            initial={{ width: 0 }}
-                            animate={{ width: `${paidPct}%` }}
-                            transition={{ duration: 0.8, ease: 'easeOut' }}
-                            className="h-full rounded-full"
-                            style={{ background: paidPct >= 100 ? 'linear-gradient(90deg, #10b981, #059669)' : paidPct >= 50 ? 'linear-gradient(90deg, #6366f1, #8b5cf6)' : 'linear-gradient(90deg, #f59e0b, #ef4444)' }}
-                          />
-                        </div>
-                        <span className="text-[10px] font-semibold text-slate-400 shrink-0 w-8 text-right">{paidPct}%</span>
-                      </div>
-                    </div>
                   </div>
+                  <span className="text-xs text-slate-500 px-1">{selectedSubIds.length} selected</span>
+                  <button type="button" className="btn-outline btn-sm text-xs" disabled={sendDisabled} onClick={() => bulkSend(['email'])}>
+                    <FiMail size={13} /> Email
+                  </button>
+                  <button type="button" className="btn-outline btn-sm text-xs" disabled={sendDisabled} onClick={() => bulkSend(['sms'])}>
+                    <FiMessageSquare size={13} /> SMS
+                  </button>
+                  <button type="button" className="btn-primary btn-sm text-xs" disabled={sendDisabled} onClick={() => bulkSend(['email', 'sms'])}>
+                    Email + SMS
+                  </button>
+                </div>
+              )}
+            </div>
 
-                  {/* Subscription Items */}
-                  <div className="px-4 pb-3 space-y-1.5" style={{ marginLeft: '3.25rem' }}>
-                    {cs.subscriptions.map((s) => (
-                      <div
-                        key={s._id}
-                        className="flex items-center gap-2.5 px-3 py-2 rounded-lg transition-colors duration-150"
-                        style={{ background: selectedSubIds.includes(s._id) ? 'rgba(99,102,241,0.06)' : 'rgba(248,250,252,0.8)' }}
-                        onMouseEnter={e => { if (!selectedSubIds.includes(s._id)) e.currentTarget.style.background = 'rgba(241,245,249,1)' }}
-                        onMouseLeave={e => { if (!selectedSubIds.includes(s._id)) e.currentTarget.style.background = 'rgba(248,250,252,0.8)' }}
-                      >
-                        <input
-                          type="checkbox"
-                          className="w-3.5 h-3.5 rounded accent-indigo-500 cursor-pointer shrink-0"
-                          checked={selectedSubIds.includes(s._id)}
-                          onChange={() => toggleSubSelection(s._id)}
-                        />
-                        <span className="font-medium text-slate-700 text-sm truncate flex-1">{s.title}</span>
-                        <span className="text-xs font-semibold text-slate-500 shrink-0">LKR {Number(s.amount || 0).toLocaleString()}</span>
-                        {(() => {
-                          const { isInReminder, daysUntilDue } = getReminderState(s)
-                          const pSt = getSubPaymentStatus(s)
-                          return (
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {isInReminder && (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
-                                  <FiAlertCircle size={9} /> Due in {daysUntilDue}d
-                                </span>
-                              )}
-                              {s.overdueDays > 0 && (
-                                <span
-                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold shrink-0"
-                                  style={{ background: 'rgba(239,68,68,0.1)', color: '#dc2626' }}
-                                >
-                                  <FiAlertCircle size={9} /> {s.overdueDays}d
-                                </span>
-                              )}
-                              <span
-                                className="inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide shrink-0"
-                                style={{
-                                  background: pSt === 'overdue' ? 'rgba(239,68,68,0.1)' : pSt === 'unpaid' ? 'rgba(245,158,11,0.1)' : 'rgba(16,185,129,0.1)',
-                                  color: pSt === 'overdue' ? '#dc2626' : pSt === 'unpaid' ? '#d97706' : '#059669',
-                                }}
-                              >
-                                {pSt === 'unpaid' ? 'unpaid' : pSt}
-                              </span>
+            {summariesOpen && (
+              <>
+                {/* Client rows — part of the page flow, no inner scrolling */}
+                <div className="divide-y divide-slate-100">
+                  {visible.length === 0 && (
+                    <p className="px-5 py-6 text-sm text-slate-400 text-center">No clients match "{clientSearch}"</p>
+                  )}
+                  {visible.map((cs) => {
+                    const ids = cs.subscriptions.map((s) => s._id)
+                    const allSelected = ids.length > 0 && ids.every((id) => selectedSubIds.includes(id))
+                    const someSelected = ids.some((id) => selectedSubIds.includes(id))
+                    const paidPct = cs.totalDue > 0 ? Math.min(100, Math.round((cs.totalPaid / cs.totalDue) * 100)) : 0
+                    const initials = (cs.client?.name || '?').split(' ').map((w) => w[0]).join('').toUpperCase().slice(0, 2)
+                    const hasOverdue = cs.overdueAmount > 0
+
+                    return (
+                      <div key={cs.client?._id || cs.client?.email} className={`px-5 py-3.5 ${hasOverdue ? 'bg-red-50/30' : ''}`}>
+                        {/* Client row */}
+                        <div className="flex flex-wrap sm:flex-nowrap items-center gap-3">
+                          <input
+                            type="checkbox"
+                            className="w-4 h-4 rounded accent-indigo-500 cursor-pointer shrink-0"
+                            checked={allSelected}
+                            ref={(el) => { if (el) el.indeterminate = someSelected && !allSelected }}
+                            onChange={() => toggleClientSelection(cs)}
+                            aria-label={`Select all subscriptions of ${cs.client?.name}`}
+                          />
+                          <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 text-xs font-bold ${hasOverdue ? 'bg-red-100 text-red-700' : 'bg-indigo-50 text-indigo-700'}`}>
+                            {initials}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="font-semibold text-slate-800 text-sm truncate">{cs.client?.name}</p>
+                            <p className="text-[11px] text-slate-400 truncate">{cs.client?.email}</p>
+                          </div>
+                          <div className="hidden md:flex items-center gap-2 w-44 shrink-0" title={`${paidPct}% of amount due collected`}>
+                            <div className="flex-1 h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${paidPct >= 100 ? 'bg-emerald-500' : paidPct >= 50 ? 'bg-indigo-500' : 'bg-amber-500'}`}
+                                style={{ width: `${paidPct}%` }}
+                              />
                             </div>
-                          )
-                        })()}
+                            <span className="text-[11px] font-semibold text-slate-500 w-8 text-right">{paidPct}%</span>
+                          </div>
+                          <div className="text-right shrink-0 w-28">
+                            <p className="text-[10px] uppercase tracking-wider font-semibold text-slate-400">Collected</p>
+                            <p className="text-sm font-bold text-emerald-600 tabular-nums">LKR {Number(cs.totalPaid || 0).toLocaleString()}</p>
+                          </div>
+                          {/* Always takes space so columns line up across rows */}
+                          <div className={`text-right shrink-0 w-28 ${hasOverdue ? '' : 'hidden sm:block invisible'}`} aria-hidden={!hasOverdue}>
+                            <p className="text-[10px] uppercase tracking-wider font-semibold text-slate-400">Overdue</p>
+                            <p className="text-sm font-bold text-red-600 tabular-nums">LKR {Number(cs.overdueAmount || 0).toLocaleString()}</p>
+                          </div>
+                        </div>
+
+                        {/* Subscriptions of this client */}
+                        <div className="mt-2 ml-7 sm:ml-[3.25rem] space-y-1">
+                          {cs.subscriptions.map((s) => {
+                            const checked = selectedSubIds.includes(s._id)
+                            const { isInReminder, daysUntilDue } = getReminderState(s)
+                            const pSt = getSubPaymentStatus(s)
+                            return (
+                              <label
+                                key={s._id}
+                                className={`flex items-center gap-2.5 px-3 py-1.5 rounded-lg cursor-pointer text-sm ${checked ? 'bg-indigo-50' : 'bg-slate-50 hover:bg-slate-100'}`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  className="w-3.5 h-3.5 rounded accent-indigo-500 cursor-pointer shrink-0"
+                                  checked={checked}
+                                  onChange={() => toggleSubSelection(s._id)}
+                                />
+                                <span className="font-medium text-slate-700 truncate flex-1">{s.title}</span>
+                                {isInReminder && (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 shrink-0">
+                                    <FiAlertCircle size={9} /> Due in {daysUntilDue}d
+                                  </span>
+                                )}
+                                {s.overdueDays > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-red-100 text-red-700 shrink-0">
+                                    <FiAlertCircle size={9} /> {s.overdueDays}d
+                                  </span>
+                                )}
+                                <span className="text-xs font-semibold text-slate-500 tabular-nums shrink-0">LKR {Number(s.amount || 0).toLocaleString()}</span>
+                                <span className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide shrink-0 ${
+                                  pSt === 'overdue' ? 'bg-red-100 text-red-700' : pSt === 'unpaid' ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'
+                                }`}>
+                                  {pSt}
+                                </span>
+                              </label>
+                            )
+                          })}
+                        </div>
                       </div>
-                    ))}
-                  </div>
-                </motion.div>
-              )
-            })}
+                    )
+                  })}
+                </div>
+
+                {matching.length > CLIENTS_PREVIEW && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllClients((v) => !v)}
+                    className="w-full py-2.5 border-t border-slate-100 text-xs font-semibold text-indigo-600 hover:bg-slate-50 rounded-b-2xl"
+                  >
+                    {showAllClients ? 'Show fewer clients' : `Show all ${matching.length} clients`}
+                  </button>
+                )}
+              </>
+            )}
           </div>
-        </div>
-      )}
+        )
+      })()}
 
       {/* Table & Filtering */}
       <div className="card">
@@ -1040,6 +1181,7 @@ export default function AdminSubscriptions() {
                         <button onClick={() => { setSelectedSub(s); setShowViewModal(true); }} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100" title="View"><FiEye size={14} /></button>
                         <button onClick={() => openPayment(s)} className="p-1.5 rounded-lg text-green-500 hover:bg-green-50" title="Record Payment"><FiDollarSign size={14} /></button>
                         <button onClick={() => { setSelectedSub(s); setShowHistoryModal(true); }} className="p-1.5 rounded-lg text-indigo-500 hover:bg-indigo-50" title="Payment Ledger & History"><FiList size={14} /></button>
+                        <RowSendMenu sub={s} />
                         <button
                           onClick={() => toggleHoldMut.mutate({ id: s._id, currentStatus: s.status })}
                           disabled={toggleHoldMut.isPending}
@@ -1777,7 +1919,7 @@ export default function AdminSubscriptions() {
                                   if (invoiceId) {
                                     const { htmlStringToPdfDownload } = await import('../../lib/pdfGenerator');
                                     const htmlRes = await api.get(`/invoices/${invoiceId}/pdf?html=true&t=${Date.now()}`, { responseType: 'text' });
-                                    await htmlStringToPdfDownload(htmlRes.data, `Invoice_${invoiceId}.pdf`);
+                                    await htmlStringToPdfDownload(htmlRes.data, `Invoice_${res.data?.invoice?.invoiceNo || invoiceId}.pdf`);
                                   }
                                 } catch (e) { toast.error(e.response?.data?.message || 'Failed to create invoice'); }
                               }}

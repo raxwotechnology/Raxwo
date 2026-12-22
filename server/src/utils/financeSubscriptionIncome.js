@@ -91,7 +91,18 @@ function normalizePaymentRow(p) {
     paymentMethod: mapSubscriptionPaymentMethod(p.method),
     note: p.subscriptionNo || p.note || '',
     source: 'subscription',
+    ref: p.subscriptionNo || '',
   };
+}
+
+/**
+ * Does this finance row record the same subscription payment? Rows titled for a different
+ * subscription ("...: Title (SUB-x)") never match; other rows match on amount + day.
+ */
+function financeRowMatchesPayment(fe, pe) {
+  if (Math.abs(fe.amount - pe.amount) >= 0.01 || !sameCalendarDay(fe.date, pe.date)) return false;
+  const m = String(fe.title || '').match(/\(([^()]+)\)\s*$/);
+  return !m || !pe.ref || m[1] === pe.ref;
 }
 
 function normalizeFinanceRow(e) {
@@ -138,12 +149,14 @@ async function resolveSubscriptionIncome(branchId, dateFilter, paymentMethod) {
     .map(normalizePaymentRow)
     .filter((e) => matchesPaymentMethodFilter(e.paymentMethod, paymentMethod));
 
+  // Each finance row can stand for only one payment, so two equal payments on the
+  // same day are not collapsed into one.
   const merged = [...financeEntries];
+  const used = new Set();
   for (const pe of paymentEntries) {
-    const alreadyLogged = financeEntries.some(
-      (fe) => Math.abs(fe.amount - pe.amount) < 0.01 && sameCalendarDay(fe.date, pe.date),
-    );
-    if (!alreadyLogged) merged.push(pe);
+    const idx = financeEntries.findIndex((fe, i) => !used.has(i) && financeRowMatchesPayment(fe, pe));
+    if (idx >= 0) used.add(idx);
+    else merged.push(pe);
   }
 
   merged.sort((a, b) => new Date(b.date) - new Date(a.date));

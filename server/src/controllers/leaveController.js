@@ -7,6 +7,7 @@ const { createNotification } = require('../services/notificationService');
 const { triggerPayrollSync, monthYearFromDate } = require('../utils/payrollSyncHook');
 const { isTopManagerOrAdmin } = require('../utils/userPermissions');
 const { getManagerScope } = require('../utils/managerScope');
+const { uploadedFileUrl } = require('../utils/uploadedFileUrl');
 
 // ─── BALANCE TYPES that consume quota ─────────────────────────────────────────
 const BALANCE_TYPES = ['annual', 'medical', 'casual', 'half_day', 'short_leave', 'maternity', 'paternity'];
@@ -165,7 +166,7 @@ exports.requestLeave = async (req, res, next) => {
 
     // Handle document upload (stored in req.file if uploaded)
     let documentUrl = '';
-    if (req.file) documentUrl = `/uploads/documents/${req.file.filename}`;
+    if (req.file) documentUrl = uploadedFileUrl(req.file, 'documents');
 
     const leave = await Leave.create({
       employee: employee._id, leaveType,
@@ -425,21 +426,18 @@ exports.updateLeaveStatus = async (req, res, next) => {
       message: `Your ${leave.leaveType.replace('_', ' ')} leave request has been ${status}.${rejectedReason ? ' Reason: ' + rejectedReason : ''}${remarks ? ' Remarks: ' + remarks : ''}`,
       type: 'leave',
       link: `/${leave.employee.userId.role || 'developer'}/leaves`,
+      email: false, // leave decision email is sent below
     });
 
     const populatedEmp = await Employee.findById(leave.employee._id).populate('userId');
     const { sendLeaveDecisionEmail } = require('../services/emailService');
-    const { sendLeaveDecisionSms } = require('../services/smsService');
     
     if (populatedEmp?.userId?.email) {
       await sendLeaveDecisionEmail(populatedEmp.userId.email, populatedEmp.userId.name, {
         leaveType: leave.leaveType, status, reason: rejectedReason || remarks
       });
     }
-    if (populatedEmp?.userId?.phone || populatedEmp?.phone) {
-      const phone = populatedEmp.userId?.phone || populatedEmp.phone;
-      await sendLeaveDecisionSms(phone, populatedEmp.userId?.name, leave.leaveType, status);
-    }
+    // Employees are notified by email only (no SMS)
 
     if (status === 'approved') {
       const period = monthYearFromDate(leave.startDate || new Date());
