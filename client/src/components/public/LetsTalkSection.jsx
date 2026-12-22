@@ -12,7 +12,8 @@ const DEFAULTS = {
 }
 
 const splitList = (value) => String(value || '').split(/[\n,/]+/).map((s) => s.trim()).filter(Boolean)
-const hostOf = (url) => String(url || '').replace(/^https?:\/\//i, '').replace(/\/+$/, '')
+// "https://www.raxwo.net/" and "raxwo.net" are the same site, so compare without scheme, www. and slashes
+const hostOf = (url) => String(url || '').trim().replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/+$/, '').toLowerCase()
 
 function InfoCard({ icon: Icon, label, children }) {
   return (
