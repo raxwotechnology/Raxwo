@@ -370,6 +370,39 @@ exports.convertToInvoice = async (req, res, next) => {
     await invoice.save();
 
     await Quotation.findByIdAndUpdate(quotation._id, { status: 'converted', convertedToInvoice: invoice._id });
+
+    // ── Project: link to the quotation's project, or create one automatically ──
+    // A failure here must not undo the invoice; the admin can create the project
+    // later from the invoice list.
+    let project = null;
+    let projectWarning = '';
+    try {
+      const { createProjectWithSideEffects, linkInvoiceToProject } = require('../services/projectCreationService');
+      if (quotation.project) {
+        project = await linkInvoiceToProject(quotation.project, invoice._id);
+      }
+      if (!project) {
+        const baseTitle = String(quotation.title || '').trim();
+        const title = baseTitle && baseTitle !== 'Quotation'
+          ? baseTitle
+          : `${quotation.client?.name || 'Client'} – ${quoteNo}`;
+        project = await createProjectWithSideEffects({
+          title,
+          description: `Created automatically from quotation ${quoteNo} (invoice ${invoice.invoiceNo}).`,
+          serviceType: quotation.serviceType || 'Other',
+          client: clientId,
+          branch: quotation.branch,
+          invoice: invoice._id,
+          linkedInvoices: [invoice._id],
+          budget: invTotal,
+          budgetCurrency: quotation.currency || 'LKR',
+        });
+      }
+    } catch (projErr) {
+      console.error('[Quotation] Project auto-create/link failed:', projErr.message);
+      projectWarning = 'Invoice created, but the project could not be created automatically. Use "Create project" in the invoice list.';
+    }
+
     await createAuditLog({
       user: req.user,
       action: 'create',
@@ -386,7 +419,13 @@ exports.convertToInvoice = async (req, res, next) => {
     });
 
     const populated = await Invoice.findById(invoice._id).populate('client', 'name email').populate('quotationRef', 'quotationNo title');
-    res.json({ success: true, invoice: populated, quotation });
+    res.json({
+      success: true,
+      invoice: populated,
+      quotation,
+      project: project ? { _id: project._id, title: project.title } : null,
+      ...(projectWarning ? { projectWarning } : {}),
+    });
   } catch (err) { next(err); }
 };
 

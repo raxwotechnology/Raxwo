@@ -101,9 +101,16 @@ exports.getInvoices = async (req, res, next) => {
     const invoices = await Invoice.find(query)
       .select('-signatures.authorizer.data -signatures.seal.data')
       .populate('client', 'name email')
-      .populate('project', 'title')
+      .populate({
+        path: 'project',
+        select: 'title status projectManager assignedEmployees',
+        populate: [
+          { path: 'projectManager', select: 'name' },
+          { path: 'assignedEmployees', select: 'name' },
+        ],
+      })
       .populate('branch', 'name')
-      .populate('quotationRef', 'quotationNo')
+      .populate('quotationRef', 'quotationNo title')
       .populate('bankAccount', 'bankName accountNumber branchName')
       .sort({ createdAt: -1 })
       .lean();
@@ -602,7 +609,7 @@ exports.sendInvoice = async (req, res, next) => {
     const invoice = await Invoice.findById(req.params.id)
       .populate('client', 'name email phone')
       .populate('project', 'title')
-      .populate('quotationRef', 'quotationNo')
+      .populate('quotationRef', 'quotationNo title')
       .populate('bankAccount', 'bankName accountNumber branchName');
     if (!invoice) return res.status(404).json({ success: false, message: 'Invoice not found' });
 
@@ -678,7 +685,7 @@ exports.downloadInvoicePdf = async (req, res, next) => {
     const invoice = await Invoice.findById(req.params.id)
       .populate('client', 'name email phone')
       .populate('project', 'title')
-      .populate('quotationRef', 'quotationNo')
+      .populate('quotationRef', 'quotationNo title')
       .populate('bankAccount', 'bankName accountNumber branchName');
     if (!invoice) return res.status(404).json({ success: false, message: 'Not found' });
 
