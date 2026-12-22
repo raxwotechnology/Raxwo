@@ -170,7 +170,7 @@ function PdfExportDialog({ kind = 'document', title, filename, defaults = {}, co
   }, [downloading, onDone])
 
   const download = async () => {
-    if (kind === 'report' && !opts.columns?.length) { toast.error('Select at least one column'); return }
+    if (kind === 'report' && columns.length > 0 && !opts.columns?.length) { toast.error('Select at least one column'); return }
     setDownloading(true)
     try {
       const doc = lastDoc.current.key === optsKey && lastDoc.current.doc ? lastDoc.current.doc : await build(opts)
@@ -398,7 +398,7 @@ function PdfExportDialog({ kind = 'document', title, filename, defaults = {}, co
               ref={downloadBtn}
               type="button"
               onClick={download}
-              disabled={downloading || (kind === 'report' && !opts.columns?.length)}
+              disabled={downloading || (kind === 'report' && columns.length > 0 && !opts.columns?.length)}
               className="flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-50"
             >
               {downloading ? <FiLoader className="animate-spin" size={14} /> : <FiDownload size={14} />}

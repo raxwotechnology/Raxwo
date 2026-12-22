@@ -215,6 +215,7 @@ app.use('/api/contact', require('./routes/contactRoutes'));
 app.use('/api/site-settings', siteSettingRoutes);
 app.use('/api/performance', performanceRoutes);
 app.use('/api/exports', exportRoutes);
+app.use('/api/reports', require('./routes/reportRoutes'));
 app.use('/api/finance', financeRoutes);
 app.use('/api/uploads', uploadRoutes);
 app.use('/api/content', contentRoutes);
