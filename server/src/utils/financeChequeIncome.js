@@ -1,4 +1,5 @@
 const Cheque = require('../models/Cheque');
+const PettyCash = require('../models/PettyCash');
 
 const INCOMING_STATUSES = ['cleared', 'deposited', 'received', 'paid'];
 const OUTGOING_STATUSES = ['cleared', 'paid', 'deposited'];
@@ -39,6 +40,11 @@ async function resolveChequeTransactions(branchId, dateFilter, paymentMethod) {
   const baseQ = { ledgerPosted: true };
   if (branchId) baseQ.branch = branchId;
   if (dateFilter) baseQ.chequeDate = dateFilter;
+
+  // A petty cash transaction paid by cheque also creates a linked Cheque record.
+  // Petty cash is already counted on its own, so skip those cheques (otherwise counted twice).
+  const pettyCashChequeIds = await PettyCash.distinct('linkedCheque', { linkedCheque: { $ne: null } });
+  if (pettyCashChequeIds.length) baseQ._id = { $nin: pettyCashChequeIds };
 
   const [incoming, outgoing] = await Promise.all([
     Cheque.find({ ...baseQ, direction: { $in: ['received', 'incoming'] }, status: { $in: INCOMING_STATUSES } }).sort({ chequeDate: -1 }).lean(),

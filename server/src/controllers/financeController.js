@@ -1,4 +1,5 @@
 const XLSX = require('xlsx');
+const mongoose = require('mongoose');
 const puppeteer = require('puppeteer');
 const FinanceEntry = require('../models/FinanceEntry');
 const Invoice = require('../models/Invoice');
@@ -57,6 +58,21 @@ async function aggregateInvoicePaymentRevenueByMonth(branchMatch, yearStart, yea
   ]);
 }
 
+
+/**
+ * Marking a payroll as paid auto-creates a FinanceEntry ("Payroll ID: ..." note).
+ * Salary cost is already counted from the Payroll records, so these rows must be
+ * skipped wherever salaryPayout / totalSalaryExpense is added, or salary is counted twice.
+ */
+function isPayrollAutoEntry(e) {
+  return !!e && e.type === 'expense' && /^Payroll ID:/i.test(String(e.note || '').trim());
+}
+
+/** Branch filter usable in both find() and aggregate() (aggregate does not cast strings to ObjectId). */
+function toBranchMatch(branch) {
+  if (!branch) return {};
+  return mongoose.isValidObjectId(branch) ? { branch: new mongoose.Types.ObjectId(String(branch)) } : { branch };
+}
 
 function financeEntrySnapshot(e) {
   if (!e) return null;
@@ -401,11 +417,11 @@ exports.getOverview = async (req, res, next) => {
     const yearStart = new Date(yearForChart, 0, 1);
     const yearEnd = new Date(yearForChart, 11, 31, 23, 59, 59, 999);
 
-    const branchMatch = branch ? { branch } : {};
+    const branchMatch = toBranchMatch(branch);
     const empIds = await getEmpIds(branch);
     const empMatch = empIds ? { employee: { $in: empIds } } : {};
 
-    const [paidInvoices, paidPayrolls, rawEntries, revenueByMonth, paymentRevenueAgg, incomeExpenseByCategory, pettyCashEntries, subIncome, invIncome, chequeTx, advanceExp, loanTx, bankLedger, cashAgg] = await Promise.all([
+    const [paidInvoices, paidPayrolls, rawEntries, revenueByMonth, paymentRevenueAgg, pettyCashEntries, subIncome, invIncome, chequeTx, advanceExp, loanTx, bankLedger, cashAgg] = await Promise.all([
       Invoice.find({ ...branchMatch, status: 'paid', paidAt: range }).select('invoiceNo total paidAt client project').populate('client', 'name email').populate('project', 'title').lean(),
       Payroll.find({ ...empMatch, status: 'paid', paidAt: range }).select('netSalary month year').lean(),
       FinanceEntry.find({ ...branchMatch, date: range })
@@ -415,12 +431,7 @@ exports.getOverview = async (req, res, next) => {
         .lean(),
       aggregateInvoicePaymentRevenueByMonth(branchMatch, yearStart, yearEnd),
       aggregateInvoicePaymentRevenue(branchMatch, range),
-      FinanceEntry.aggregate([
-        { $match: { ...branchMatch, date: range } },
-        { $group: { _id: { category: '$category', type: '$type' }, total: { $sum: '$amount' } } },
-        { $sort: { total: -1 } },
-      ]),
-      PettyCash.find({ ...(branch ? { branch } : {}), date: range }).sort({ date: -1 }).lean(),
+      PettyCash.find({ ...branchMatch, date: range }).sort({ date: -1 }).lean(),
       resolveSubscriptionIncome(branch, range),
       resolveInvoicePaymentIncome(branch, range),
       resolveChequeTransactions(branch, range),
@@ -428,12 +439,13 @@ exports.getOverview = async (req, res, next) => {
       resolveLoanTransactions(branch, range),
       resolveBankLedgerTransactions(branch, range),
       FinanceEntry.aggregate([
-        { $match: { ...branchMatch, paymentMethod: 'cash', date: { $lte: range.$lte || new Date() } } },
+        // paymentMethod is stored as 'Cash' (see FinanceEntry enum); match case-insensitively
+        { $match: { ...branchMatch, paymentMethod: { $regex: /^cash$/i }, date: { $lte: range.$lte || new Date() } } },
         { $group: { _id: '$type', total: { $sum: '$amount' } } }
       ])
     ]);
 
-    const entries = rawEntries.filter((e) => !isSubscriptionIncomeEntry(e) && !isInvoiceIncomeEntry(e));
+    const entries = rawEntries.filter((e) => !isSubscriptionIncomeEntry(e) && !isInvoiceIncomeEntry(e) && !isPayrollAutoEntry(e));
     const pettyCashIn = pettyCashEntries.filter(p => p.type === 'in').reduce((s, p) => s + Number(p.amount || 0), 0);
     const pettyCashOut = pettyCashEntries.filter(p => p.type === 'out').reduce((s, p) => s + Number(p.amount || 0), 0);
     const subscriptionRevenue = subIncome.total;
@@ -444,8 +456,6 @@ exports.getOverview = async (req, res, next) => {
     const advanceExpense = advanceExp.total;
     const loanDisbursement = loanTx.expenseTotal;
     const loanRepayment = loanTx.incomeTotal;
-    const bankManualIncome = bankLedger.incomeTotal;
-    const bankManualExpense = bankLedger.expenseTotal;
 
     const cashIncome = cashAgg.find(c => c._id === 'income')?.total || 0;
     const cashExpense = cashAgg.find(c => c._id === 'expense')?.total || 0;
@@ -474,19 +484,20 @@ exports.getOverview = async (req, res, next) => {
     if (subscriptionRevenue > 0) incomeBreakdown['Subscriptions'] = (incomeBreakdown['Subscriptions'] || 0) + subscriptionRevenue;
     if (invoiceRevenue > 0) incomeBreakdown['Invoices'] = (incomeBreakdown['Invoices'] || 0) + invoiceRevenue;
     if (chequeIn > 0) incomeBreakdown['Cheques (In)'] = (incomeBreakdown['Cheques (In)'] || 0) + chequeIn;
-    if (loanRepayment > 0) incomeBreakdown['Loan Repayments'] = (loanRepayment);
-    if (bankManualIncome > 0) incomeBreakdown['Bank Deposits'] = (bankManualIncome);
+    if (loanRepayment > 0) incomeBreakdown['Loan Repayments'] = (incomeBreakdown['Loan Repayments'] || 0) + loanRepayment;
+    // Bank deposits/withdrawals are shown on the "Bank Activity" card only; they are not part of
+    // totalIncome/totalExpense, so they are kept out of the breakdowns to make the lists add up.
 
     const expenseBreakdown = entries.filter((e) => e.type === 'expense')
       .reduce((acc, e) => {
         acc[e.category] = (acc[e.category] || 0) + Number(e.amount || 0);
         return acc;
       }, {});
+    if (salaryPayout > 0) expenseBreakdown['Payroll'] = (expenseBreakdown['Payroll'] || 0) + salaryPayout;
     if (pettyCashOut > 0) expenseBreakdown['Petty Cash'] = (expenseBreakdown['Petty Cash'] || 0) + pettyCashOut;
     if (chequeOut > 0) expenseBreakdown['Cheques (Out)'] = (expenseBreakdown['Cheques (Out)'] || 0) + chequeOut;
-    if (advanceExpense > 0) expenseBreakdown['Salary Advances'] = advanceExpense;
-    if (loanDisbursement > 0) expenseBreakdown['Employee Loans'] = loanDisbursement;
-    if (bankManualExpense > 0) expenseBreakdown['Bank Withdrawals'] = bankManualExpense;
+    if (advanceExpense > 0) expenseBreakdown['Salary Advances'] = (expenseBreakdown['Salary Advances'] || 0) + advanceExpense;
+    if (loanDisbursement > 0) expenseBreakdown['Employee Loans'] = (expenseBreakdown['Employee Loans'] || 0) + loanDisbursement;
 
     const topRevenueInvoices = [...paidInvoices]
       .sort((a, b) => Number(b.total || 0) - Number(a.total || 0))
@@ -549,22 +560,12 @@ exports.getOverview = async (req, res, next) => {
       }
     }
 
-    const chartCategoryRows = (incomeExpenseByCategory || [])
-      .filter((r) => !(r._id.type === 'income' && r._id.category === 'Subscriptions'))
-      .map((r) => ({
-        category: r._id.category,
-        type: r._id.type,
-        total: r.total,
-      }));
-    if (pettyCashIn > 0) chartCategoryRows.push({ category: 'Petty Cash (In)', type: 'income', total: pettyCashIn });
-    if (pettyCashOut > 0) chartCategoryRows.push({ category: 'Petty Cash', type: 'expense', total: pettyCashOut });
-    if (subscriptionRevenue > 0) chartCategoryRows.push({ category: 'Subscriptions', type: 'income', total: subscriptionRevenue });
-    if (invoiceRevenue > 0) chartCategoryRows.push({ category: 'Invoices', type: 'income', total: invoiceRevenue });
-    if (chequeIn > 0) chartCategoryRows.push({ category: 'Cheques (In)', type: 'income', total: chequeIn });
-    if (chequeOut > 0) chartCategoryRows.push({ category: 'Cheques (Out)', type: 'expense', total: chequeOut });
-    if (advanceExpense > 0) chartCategoryRows.push({ category: 'Salary Advances', type: 'expense', total: advanceExpense });
-    if (loanDisbursement > 0) chartCategoryRows.push({ category: 'Employee Loans', type: 'expense', total: loanDisbursement });
-    if (loanRepayment > 0) chartCategoryRows.push({ category: 'Loan Repayments', type: 'income', total: loanRepayment });
+    // Chart uses the same numbers as the breakdown lists, so each category appears once
+    // and the bars always agree with Total Income / Total Expense.
+    const chartCategoryRows = [
+      ...Object.entries(incomeBreakdown).map(([category, total]) => ({ category, type: 'income', total })),
+      ...Object.entries(expenseBreakdown).map(([category, total]) => ({ category, type: 'expense', total })),
+    ].filter((r) => r.total > 0).sort((a, b) => b.total - a.total);
 
     const charts = {
       revenueByMonth: normalizedRevenueSeries,
@@ -864,7 +865,7 @@ exports.exportData = async (req, res, next) => {
       ]);
 
       const incomeEntries = rawIncomeEntries.filter((e) => !isSubscriptionIncomeEntry(e) && !isInvoiceIncomeEntry(e));
-      const expenseEntries = rawExpenseEntries;
+      const expenseEntries = rawExpenseEntries.filter((e) => !isPayrollAutoEntry(e)); // salary counted from Payroll records
       const pcIncome = normalizePettyCashEntries(pettyCash, { type: 'income', paymentMethod });
       const pcExpense = normalizePettyCashEntries(pettyCash, { type: 'expense', paymentMethod });
       const bankIncome = (bankLedger.entries || []).filter((e) => e.type === 'income' && e.countsInTotals !== false);
@@ -998,7 +999,7 @@ exports.syncSubscriptionIncome = async (req, res, next) => {
 exports.getProfitLoss = async (req, res, next) => {
   try {
     const { from, to, branch, paymentMethod } = req.query;
-    const branchMatch = branch ? { branch } : {};
+    const branchMatch = toBranchMatch(branch);
     const empIds = await getEmpIds(branch);
     const empMatch = empIds ? { employee: { $in: empIds } } : {};
     const pmMatch = paymentMethod ? { paymentMethod } : {};
@@ -1022,7 +1023,7 @@ exports.getProfitLoss = async (req, res, next) => {
     ]);
 
     const incomeEntries = rawIncomeEntries.filter((e) => !isSubscriptionIncomeEntry(e) && !isInvoiceIncomeEntry(e));
-    const expenseEntries = rawExpenseEntries;
+    const expenseEntries = rawExpenseEntries.filter((e) => !isPayrollAutoEntry(e)); // salary counted from Payroll records
     const pcIncome = normalizePettyCashEntries(pettyCash, { type: 'income', paymentMethod });
     const pcExpense = normalizePettyCashEntries(pettyCash, { type: 'expense', paymentMethod });
     const subIncome = subIncomeResolved.entries;
@@ -1075,6 +1076,7 @@ exports.getProfitLoss = async (req, res, next) => {
     allIncomeEntries.forEach(e => { incomeCategoryMap[e.category] = (incomeCategoryMap[e.category] || 0) + e.amount; });
     const expenseCategoryMap = {};
     allExpenseEntries.forEach(e => { expenseCategoryMap[e.category] = (expenseCategoryMap[e.category] || 0) + e.amount; });
+    if (totalSalaryExpense > 0) expenseCategoryMap['Payroll'] = (expenseCategoryMap['Payroll'] || 0) + totalSalaryExpense;
     const bankManualIncome = bankLedger.incomeTotal || 0;
     const bankManualExpense = bankLedger.expenseTotal || 0;
     const cashInHand = 0; // Or calculate if needed
