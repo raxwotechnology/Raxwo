@@ -300,7 +300,7 @@ if (distDir) {
     return seoPrerender(req, res, next);
   });
 } else {
-  console.log(`⚠️ React Frontend dist directory not found in: ${possibleDistPaths.join(', ')}`);
+  console.log(`⚠️ React Frontend dist directory not found in: ${candidateDistPaths.join(', ')}`);
   app.get('*', (req, res, next) => {
     if (req.originalUrl.startsWith('/api') || req.originalUrl.startsWith('/uploads')) {
       return res.status(404).json({ success: false, message: `API Route ${req.originalUrl} not found` });

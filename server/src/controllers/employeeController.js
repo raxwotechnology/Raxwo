@@ -311,7 +311,6 @@ exports.createEmployee = async (req, res, next) => {
       address,
       primaryPhone: primaryPhone || '',
       secondaryPhone: secondaryPhone || '',
-      cvUrl: cvUrl || '',
       emergencyContact: emergencyContact || undefined,
       bank,
       bankBranch,
