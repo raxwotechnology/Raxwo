@@ -85,6 +85,7 @@ async function createProjectWithSideEffects(body) {
       title: 'New Project Created',
       message: `Your project "${project.title}" has been created and is in ${project.status} stage.`,
       type: 'project', link: '/my-projects',
+      sms: false, email: false, // project email + SMS are sent below
     }).catch(e => console.error('[Project] Notification failed:', e.message));
 
     // Send client email/SMS in the background
@@ -112,7 +113,6 @@ async function createProjectWithSideEffects(body) {
     (async () => {
       try {
         const { sendProjectAssignedEmployeeEmail } = require('./emailService');
-        const { sendProjectAssignedEmployeeSms } = require('./smsService');
         const populatedProj = await Project.findById(project._id).populate('client');
         const User = require('../models/User');
         for (const empId of project.assignedEmployees) {
@@ -121,16 +121,13 @@ async function createProjectWithSideEffects(body) {
             title: 'New Project Assignment',
             message: `You have been assigned to project "${project.title}".`,
             type: 'project', link: '/developer/projects',
+            email: false, // project assignment email is sent below
           }).catch(e => console.error('[Project] Employee notification failed:', e.message));
           const empUser = await User.findById(empId);
           const pDetails = { title: project.title, deadline: project.deadline, clientName: populatedProj?.client?.name };
           if (empUser?.email) {
             await sendProjectAssignedEmployeeEmail(empUser.email, empUser.name, pDetails);
             console.log(`[Project] ✅ Email sent to employee: ${empUser.email}`);
-          }
-          if (empUser?.phone) {
-            await sendProjectAssignedEmployeeSms(empUser.phone, empUser.name, project.title);
-            console.log(`[Project] ✅ SMS sent to employee: ${empUser.phone}`);
           }
         }
       } catch (empErr) {
