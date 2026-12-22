@@ -205,25 +205,31 @@ export default function AdminQuotations() {
     onError: (e) => toast.error(e.response?.data?.message || 'Send failed'),
   })
 
-  const openSavedQuotationPreview = async (quotation) => {
-    if (!quotation?._id) return
-    closeModal()
+  // The list endpoint omits notes, terms and seal to stay light, so always
+  // load the full quotation before previewing or editing it.
+  const fetchFullQuotation = async (quotation) => {
     try {
       const full = await api.get(`/quotations/${quotation._id}`).then((r) => r.data?.quotation)
-      setViewing(full || quotation)
+      return full || quotation
     } catch {
-      setViewing(quotation)
+      return quotation
     }
   }
 
-  const downloadQuotationPdf = async (id, quotationNo) => {
+  const openSavedQuotationPreview = async (quotation) => {
+    if (!quotation?._id) return
+    closeModal()
+    setViewing(await fetchFullQuotation(quotation))
+  }
+
+  const downloadQuotationPdf = async (id, quotationNo, paperSize = 'a4') => {
     try {
       const { htmlStringToPdfDownload } = await import('../../lib/pdfGenerator');
       const res = await api.get(`/quotations/${id}/pdf?html=true`, { responseType: 'text' });
       const htmlStr = typeof res.data === 'string' ? res.data : await res.data.text();
       const fname = `${quotationNo || viewing?.quotationNo || 'quotation'}.pdf`;
       toast.loading('Generating PDF...', { id: 'pdf-toast' });
-      await htmlStringToPdfDownload(htmlStr, fname);
+      await htmlStringToPdfDownload(htmlStr, fname, { format: paperSize });
       toast.success('PDF downloaded', { id: 'pdf-toast' });
     } catch (err) {
       console.error(err);
@@ -313,7 +319,8 @@ export default function AdminQuotations() {
     setEditing(null)
     setShowModal(true)
   }
-  const openEdit = (q) => {
+  const openEdit = async (listItem) => {
+    const q = await fetchFullQuotation(listItem)
     const directorMeta = directorMetaForRole(q.directorRole || '')
     reset({
       client: q.client?._id || q.client,
@@ -516,7 +523,7 @@ export default function AdminQuotations() {
             </div>
             <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-100">
               <button onClick={() => setQuickView(q)} className="flex-1 btn-ghost btn-sm justify-center text-xs"><FiEye size={13}/> View</button>
-              <button onClick={() => setViewing(q)} className="flex-1 btn-ghost btn-sm justify-center text-xs"><FiFileText size={13}/> Preview</button>
+              <button onClick={() => openSavedQuotationPreview(q)} className="flex-1 btn-ghost btn-sm justify-center text-xs"><FiFileText size={13}/> Preview</button>
               <button onClick={() => downloadQuotationPdf(q._id, q.quotationNo)} className="flex-1 btn-ghost btn-sm justify-center text-xs"><FiDownload size={13}/> PDF</button>
               <button onClick={() => { setSendTarget(q); setSendMethods({ email: true, sms: false, link: true }) }} className="flex-1 btn-ghost btn-sm justify-center text-xs"><FiSend size={13}/> Send</button>
               {['draft','sent'].includes(q.status) && (
@@ -564,7 +571,7 @@ export default function AdminQuotations() {
                 <td>
                   <div className="flex gap-1">
                     <button onClick={() => setQuickView(q)} title="Quick view" className="p-1.5 text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg"><FiEye size={13}/></button>
-                    <button onClick={() => setViewing(q)} title="Preview & edit" className="p-1.5 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"><FiFileText size={13}/></button>
+                    <button onClick={() => openSavedQuotationPreview(q)} title="Preview & edit" className="p-1.5 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"><FiFileText size={13}/></button>
                     <button onClick={() => downloadQuotationPdf(q._id, q.quotationNo)} title="Download PDF" className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"><FiDownload size={13}/></button>
                     <button onClick={() => { setSendTarget(q); setSendMethods({ email: true, sms: false, link: true }) }} title="Send" className="p-1.5 text-gray-400 hover:text-emerald-600 hover:bg-emerald-50 rounded-lg"><FiSend size={13}/></button>
                     {q.status === 'draft' && (
@@ -900,31 +907,48 @@ export default function AdminQuotations() {
                   </label>
                 </div>
 
-                {/* Current seal preview */}
-                {watch('directorSealUrl') ? (
-                  <div className="flex items-center gap-3">
-                    <img
-                      src={(() => { const u = watch('directorSealUrl'); return u?.startsWith('data:') || u?.startsWith('http') ? u : mediaUrl(u) })()}
-                      alt="Seal"
-                      className="max-h-14 object-contain rounded border border-slate-200 bg-white p-1"
-                    />
-                    <button
-                      type="button"
-                      className="text-xs text-red-500 hover:text-red-700 font-medium"
-                      onClick={() => setValue('directorSealUrl', '', { shouldDirty: true })}
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-400 italic">No seal selected</p>
-                )}
+                {/* Current seal preview — shows the same seal the document uses:
+                    the one chosen for this quotation, else the selected role's saved
+                    signature, else the company seal (same order as QuotationPrintBody). */}
+                {(() => {
+                  const toSrc = (u) => (u?.startsWith('data:') || u?.startsWith('http') ? u : mediaUrl(u))
+                  const chosen = watch('directorSealUrl')
+                  const roleKey = watch('directorRole') || siteSettings.quotationDirectorRole || ''
+                  const roleSig = siteSettings.signatures?.[roleKey]?.url || ''
+                  const fallback = roleSig || siteSettings.sealUrl || ''
+                  const fallbackLabel = roleSig
+                    ? `Default ${siteSettings.signatures?.[roleKey]?.label || roleKey} signature from Settings`
+                    : 'Default company seal from Settings'
+                  if (chosen) {
+                    return (
+                      <div className="flex items-center gap-3">
+                        <img src={toSrc(chosen)} alt="Seal" className="max-h-14 object-contain rounded border border-slate-200 bg-white p-1" />
+                        <button
+                          type="button"
+                          className="text-xs text-red-500 hover:text-red-700 font-medium"
+                          onClick={() => setValue('directorSealUrl', '', { shouldDirty: true })}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    )
+                  }
+                  if (fallback) {
+                    return (
+                      <div className="flex items-center gap-3">
+                        <img src={toSrc(fallback)} alt="Seal" className="max-h-14 object-contain rounded border border-slate-200 bg-white p-1" />
+                        <p className="text-xs text-slate-500">{fallbackLabel}</p>
+                      </div>
+                    )
+                  }
+                  return <p className="text-xs text-slate-400 italic">No seal selected</p>
+                })()}
 
                 {/* Select from saved seals (per role) */}
                 {(() => {
                   const opts = []
                   if (siteSettings.sealUrl) opts.push({ id: '_company', label: 'Company seal', url: siteSettings.sealUrl })
-                  ;['admin', 'manager', 'hr'].forEach((k) => {
+                  ;['director', 'admin', 'manager', 'hr'].forEach((k) => {
                     const sig = siteSettings.signatures?.[k]
                     if (sig?.url) opts.push({ id: k, label: `${sig.label || k.charAt(0).toUpperCase() + k.slice(1)} seal`, url: sig.url })
                   })
@@ -1012,8 +1036,22 @@ export default function AdminQuotations() {
                 <button type="button" className="text-xs text-secondary mt-1 underline" onClick={() => api.put('/site-settings', { ...siteSettings, quotationNotesTemplate: watch('notes') }).then(() => toast.success('Notes saved as default template'))}>Save notes as default template</button>
               </div>
               <div><label className="form-label">Terms & Conditions</label>
-                <textarea {...register('terms')} rows={2} className="form-input resize-none" placeholder="Payment terms, delivery terms..."/>
-                <button type="button" className="text-xs text-secondary mt-1 underline" onClick={() => api.put('/site-settings', { ...siteSettings, quotationTermsTemplate: watch('terms') }).then(() => toast.success('Terms saved as default template'))}>Save terms as default template</button>
+                {/* Read-only: terms come from the admin's default template (Settings → Quotation defaults)
+                    and are fixed on the quotation when it is created. */}
+                <textarea
+                  {...register('terms')}
+                  readOnly
+                  rows={3}
+                  className="form-input resize-none bg-slate-50 text-slate-600 cursor-not-allowed"
+                  placeholder="No default terms set yet"
+                />
+                <p className="text-xs text-slate-500 mt-1">
+                  {editing?._id
+                    ? 'These terms were fixed when this quotation was created.'
+                    : 'Every new quotation uses the default terms.'}{' '}
+                  Admin can change the default in{' '}
+                  <a href="/admin/settings" target="_blank" rel="noopener noreferrer" className="text-secondary underline">Settings → Quotation defaults</a>.
+                </p>
               </div>
 
               <div className="flex gap-3 pt-2 sticky bottom-0 bg-white pb-1">
@@ -1100,7 +1138,7 @@ export default function AdminQuotations() {
                   },
                 }, { onSuccess: () => { setViewing(null); setSendTarget(viewing); setSendMethods({ email: true, sms: false, link: true, pdf: true }) } })
               }}
-              onDownloadPdf={(id) => downloadQuotationPdf(id, viewing?.quotationNo)}
+              onDownloadPdf={(id, paperSize) => downloadQuotationPdf(id, viewing?.quotationNo, paperSize)}
             />
           </motion.div>
         </div>,
@@ -1170,7 +1208,7 @@ export default function AdminQuotations() {
               <span className="text-slate-500">Bank branch</span><span>{quickView.bankBranch || quickView.bankAccount?.branchName || '—'}</span>
             </div>
             {quickView.notes && <p className="text-xs text-slate-600 border-t pt-2 line-clamp-3">{quickView.notes}</p>}
-            <button type="button" className="btn-outline w-full justify-center" onClick={() => { setQuickView(null); setViewing(quickView) }}>
+            <button type="button" className="btn-outline w-full justify-center" onClick={() => { setQuickView(null); openSavedQuotationPreview(quickView) }}>
               Open full preview
             </button>
           </motion.div>
