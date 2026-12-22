@@ -6,7 +6,7 @@ import { useForm } from 'react-hook-form'
 import api from '../../lib/api'
 import { assignableEmployeesUrl } from '../../lib/employeeApi'
 import toast from 'react-hot-toast'
-import { FiArrowLeft, FiEdit2, FiBriefcase, FiMail, FiPhone, FiMapPin, FiGlobe, FiFileText, FiFolder, FiCreditCard, FiServer, FiMessageSquare, FiPlus, FiX } from 'react-icons/fi'
+import { FiArrowLeft, FiEdit2, FiBriefcase, FiMail, FiPhone, FiMapPin, FiGlobe, FiFileText, FiFolder, FiCreditCard, FiServer, FiMessageSquare, FiPlus, FiX, FiCalendar } from 'react-icons/fi'
 
 const TABS = ['Profile', 'Subscriptions', 'Invoices', 'Agreements', 'Payment History', 'Projects', 'Activity Log']
 const statusColors = { Active: 'badge-green', Inactive: 'badge-gray', Lead: 'badge-yellow', Prospect: 'badge-blue', Lost: 'badge-red' }
