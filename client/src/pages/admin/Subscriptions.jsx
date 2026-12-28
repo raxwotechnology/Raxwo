@@ -77,7 +77,15 @@ const SUMMARY_TONES = {
   navy: 'bg-slate-100 text-slate-700 ring-slate-200',
 }
 
-function SummaryCard({ label, amount, count, tone, icon: Icon, sub, alert = false }) {
+// 'YYYY-MM' of today in the user's own time zone
+const currentMonthKey = () => {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+}
+
+const billCount = (n) => `${n || 0} bill${n === 1 ? '' : 's'}`
+
+function SummaryCard({ label, amount, count, tone, icon: Icon, sub, sub2, alert = false }) {
   return (
     <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm hover:shadow-md transition-shadow flex items-start gap-4 min-w-0">
       <div className={`w-11 h-11 rounded-xl ring-1 flex items-center justify-center shrink-0 ${SUMMARY_TONES[tone]}`}>
@@ -93,6 +101,7 @@ function SummaryCard({ label, amount, count, tone, icon: Icon, sub, alert = fals
           )}
         </p>
         <p className={`mt-1 text-xs font-medium truncate ${alert ? 'text-red-600' : 'text-slate-400'}`}>{sub}</p>
+        {sub2 && <p className="mt-0.5 text-[11px] font-medium text-slate-400 truncate">{sub2}</p>}
       </div>
     </div>
   )
@@ -238,7 +247,7 @@ export default function AdminSubscriptions() {
   const [selectedSub, setSelectedSub] = useState(null)
   const [statusFilter, setStatusFilter] = useState('')
   const [branchFilter, setBranchFilter] = useState('')
-  const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7))
+  const [selectedMonth, setSelectedMonth] = useState(currentMonthKey)
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
   const [analyticsViewMode, setAnalyticsViewMode] = useState('monthly') // 'monthly' | 'overall'
@@ -376,10 +385,25 @@ export default function AdminSubscriptions() {
     }
   }
 
+  // Bill state of each subscription in the chosen month / range (from billing-overview)
+  const periodStatusById = {}
+  clientSummaries.forEach((cs) => cs.subscriptions.forEach((x) => { periodStatusById[x._id] = x.periodStatus }))
+  const periodLabel = startDate && endDate
+    ? `${startDate} to ${endDate}`
+    : new Date(`${selectedMonth || currentMonthKey()}-01T00:00:00`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })
+
   const getSubPaymentStatus = (s) => {
     if (!s) return 'unknown'
     if (s.status === 'paused' || s.status === 'cancelled' || s.status === 'expired' || s.status === 'hold') {
       return s.status
+    }
+    // Follow the bills of the chosen period, like the summary cards
+    const period = periodStatusById[s._id]
+    if (period) {
+      if (period === 'overdue' || s.status === 'overdue') return 'overdue'
+      if (period === 'pending') return 'unpaid'
+      if (period === 'paid') return 'paid'
+      return 'nobill'
     }
     const { isOverdue, isInReminder, daysUntilDue } = getReminderState(s)
     const hasBalance = (s.remainingBalance || 0) > 0
@@ -398,7 +422,7 @@ export default function AdminSubscriptions() {
     const pStatus = getSubPaymentStatus(s)
 
     if (statusFilter && statusFilter !== '') {
-      if (statusFilter === 'active' && !['paid', 'unpaid'].includes(pStatus)) return false
+      if (statusFilter === 'active' && !['paid', 'unpaid', 'nobill'].includes(pStatus)) return false
       if (statusFilter === 'paid' && pStatus !== 'paid') return false
       if (statusFilter === 'unpaid' && pStatus !== 'unpaid') return false
       if (statusFilter === 'overdue' && pStatus !== 'overdue') return false
@@ -706,12 +730,12 @@ export default function AdminSubscriptions() {
             />
           </div>
 
-          {(startDate || endDate || selectedMonth !== new Date().toISOString().slice(0, 7)) && (
+          {(startDate || endDate || selectedMonth !== currentMonthKey()) && (
             <button
               type="button"
               className="text-xs font-bold text-slate-400 hover:text-slate-600 underline ml-1"
               onClick={() => {
-                setSelectedMonth(new Date().toISOString().slice(0, 7))
+                setSelectedMonth(currentMonthKey())
                 setStartDate('')
                 setEndDate('')
               }}
@@ -727,13 +751,13 @@ export default function AdminSubscriptions() {
         {(analyticsViewMode === 'monthly'
           ? [
             { label: 'Monthly Collected', amount: overview.monthlyCollected, tone: 'green', icon: FiTrendingUp, sub: selectedMonth ? `Month: ${selectedMonth}` : 'Current month' },
-            { label: 'Pending Payments', amount: overview.pendingPayments, tone: 'blue', icon: FiClock, sub: `Expected: LKR ${(overview.totalMRR || 0).toLocaleString()}` },
-            { label: 'Overdue Payments', amount: overview.overduePayments, tone: 'red', icon: FiAlertTriangle, sub: `${overview.overdueCount || 0} overdue subscription${overview.overdueCount === 1 ? '' : 's'}`, alert: (overview.overdueCount || 0) > 0 },
+            { label: 'Pending Payments', amount: overview.pendingPayments, tone: 'blue', icon: FiClock, sub: `${billCount(overview.pendingCount)} not yet due`, sub2: `Expected: LKR ${(overview.expectedInPeriod || 0).toLocaleString()} (${billCount(overview.billsInPeriod)})` },
+            { label: 'Overdue Payments', amount: overview.overduePayments, tone: 'red', icon: FiAlertTriangle, sub: `${billCount(overview.overdueCount)} past due date`, alert: (overview.overdueCount || 0) > 0, sub2: overview.carriedOver > 0 ? `+ LKR ${overview.carriedOver.toLocaleString()} from earlier months` : null },
             { label: 'Total Collected', amount: overview.totalCollected, tone: 'navy', icon: FiCheckCircle, sub: 'All-time revenue' },
           ]
           : [
             { label: 'Monthly MRR', amount: overview.totalMRR, tone: 'blue', icon: FiRepeat, sub: 'Monthly recurring revenue' },
-            { label: 'Total Overdue', amount: overview.totalOverdue, tone: 'red', icon: FiAlertTriangle, sub: `${overview.overdueCount || 0} overdue subscription${overview.overdueCount === 1 ? '' : 's'}`, alert: (overview.overdueCount || 0) > 0 },
+            { label: 'Total Overdue', amount: overview.totalOverdue, tone: 'red', icon: FiAlertTriangle, sub: `${overview.totalOverdueSubs || 0} overdue subscription${overview.totalOverdueSubs === 1 ? '' : 's'}`, alert: (overview.totalOverdueSubs || 0) > 0 },
             { label: 'Total Collected', amount: overview.totalCollected, tone: 'green', icon: FiTrendingUp, sub: 'All-time income' },
             { label: 'Active Subscriptions', count: overview.activeCount, tone: 'navy', icon: FiActivity, sub: 'Active contracts' },
           ]
@@ -746,7 +770,8 @@ export default function AdminSubscriptions() {
         const matching = clientSummaries
           .filter((cs) => !q || cs.client?.name?.toLowerCase().includes(q) || cs.client?.email?.toLowerCase().includes(q)
             || cs.subscriptions.some((s) => s.title?.toLowerCase().includes(q)))
-          .sort((a, b) => (b.overdueAmount || 0) - (a.overdueAmount || 0)) // clients with overdue first
+          // overdue first, then pending bills, then clients with no bill this period
+          .sort((a, b) => (b.overdueAmount || 0) - (a.overdueAmount || 0) || (b.pendingAmount || 0) - (a.pendingAmount || 0))
         const visible = showAllClients ? matching : matching.slice(0, CLIENTS_PREVIEW)
         const totalCollected = clientSummaries.reduce((sum, cs) => sum + Number(cs.totalPaid || 0), 0)
         const overdueClients = clientSummaries.filter((cs) => cs.overdueAmount > 0).length
@@ -860,8 +885,8 @@ export default function AdminSubscriptions() {
                         <div className="mt-2 ml-7 sm:ml-[3.25rem] space-y-1">
                           {cs.subscriptions.map((s) => {
                             const checked = selectedSubIds.includes(s._id)
-                            const { isInReminder, daysUntilDue } = getReminderState(s)
-                            const pSt = getSubPaymentStatus(s)
+                            const pSt = s.periodStatus || 'none'
+                            const billDate = s.periodBillDate ? new Date(s.periodBillDate).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : ''
                             return (
                               <label
                                 key={s._id}
@@ -874,21 +899,26 @@ export default function AdminSubscriptions() {
                                   onChange={() => toggleSubSelection(s._id)}
                                 />
                                 <span className="font-medium text-slate-700 truncate flex-1">{s.title}</span>
-                                {isInReminder && (
+                                {pSt === 'pending' && billDate && (
                                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 shrink-0">
-                                    <FiAlertCircle size={9} /> Due in {daysUntilDue}d
+                                    <FiClock size={9} /> Due {billDate}
                                   </span>
                                 )}
-                                {s.overdueDays > 0 && (
-                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-red-100 text-red-700 shrink-0">
-                                    <FiAlertCircle size={9} /> {s.overdueDays}d
+                                {pSt === 'overdue' && (
+                                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-red-100 text-red-700 shrink-0" title={billDate ? `Was due ${billDate}` : undefined}>
+                                    <FiAlertCircle size={9} /> {s.periodOverdueDays}d late
                                   </span>
                                 )}
-                                <span className="text-xs font-semibold text-slate-500 tabular-nums shrink-0">LKR {Number(s.amount || 0).toLocaleString()}</span>
+                                <span className={`text-xs font-semibold tabular-nums shrink-0 ${pSt === 'none' ? 'text-slate-400' : 'text-slate-500'}`}>
+                                  LKR {Number(pSt === 'none' ? s.amount || 0 : s.periodDue || 0).toLocaleString()}
+                                </span>
                                 <span className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide shrink-0 ${
-                                  pSt === 'overdue' ? 'bg-red-100 text-red-700' : pSt === 'unpaid' ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'
+                                  pSt === 'overdue' ? 'bg-red-100 text-red-700'
+                                    : pSt === 'pending' ? 'bg-amber-100 text-amber-700'
+                                      : pSt === 'paid' ? 'bg-emerald-100 text-emerald-700'
+                                        : 'bg-slate-100 text-slate-500'
                                 }`}>
-                                  {pSt}
+                                  {pSt === 'none' ? 'No bill' : pSt}
                                 </span>
                               </label>
                             )
@@ -957,7 +987,7 @@ export default function AdminSubscriptions() {
           </div>
 
           <div className="text-xs font-medium text-slate-500">
-            Showing <strong className="text-slate-800">{filteredSubs.length}</strong> subscription(s)
+            Showing <strong className="text-slate-800">{filteredSubs.length}</strong> subscription(s) · status for <strong className="text-slate-800">{periodLabel}</strong>
           </div>
         </div>
 
@@ -1152,6 +1182,9 @@ export default function AdminSubscriptions() {
                               <span className="badge badge-red flex items-center gap-1 font-bold">
                                 <FiAlertCircle size={11} /> Overdue
                               </span>
+                            )}
+                            {pSt === 'nobill' && (
+                              <span className="badge badge-gray font-bold" title={`No bill falls due in ${periodLabel}`}>No bill</span>
                             )}
                             {pSt === 'hold' && (
                               <span className="badge bg-amber-500/15 text-amber-800 border border-amber-500/30 flex items-center gap-1 font-bold">

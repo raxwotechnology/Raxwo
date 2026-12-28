@@ -22,6 +22,8 @@ const { getManagerScope } = require('../utils/managerScope');
 const { getGeminiConfig, testGeminiApiKey, analyzeProfitWithGemini, analyzeDomainWithGemini, maskKey } = require('../services/geminiService');
 const SiteSetting = require('../models/SiteSetting');
 const mongoose = require('mongoose');
+const { isInvoiceIncomeEntry, resolveInvoicePaymentIncome } = require('../utils/financeInvoiceIncome');
+const { isSubscriptionIncomeEntry, resolveSubscriptionIncome } = require('../utils/financeSubscriptionIncome');
 const axios = require('axios');
 
 const dateRange = (start, end) => ({
@@ -1133,6 +1135,9 @@ function forecastSeriesNextThree(pastThreeMonths, nextThreeLabels, pipeline = {}
   });
 }
 
+/** Marking payroll as paid also creates a FinanceEntry; salary is already counted from Payroll records. */
+const isPayrollAutoEntry = (e) => e.type === 'expense' && /^Payroll ID:/i.test(String(e.note || '').trim());
+
 async function computeProfitAnalysisData({ startDateStr, endDateStr, branch }) {
   const now = new Date();
   const defaultStart = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
@@ -1164,57 +1169,22 @@ async function computeProfitAnalysisData({ startDateStr, endDateStr, branch }) {
     payrollEmpMatch = { employee: { $in: emps.map((e) => e._id) } };
   }
 
+  const queryRange = { $gte: queryStart, $lte: queryEnd };
+
   const [
-    paidInvoices,
-    financeEntries,
+    invoiceIncome,
+    subscriptionIncome,
+    rawFinanceEntries,
     payrollRows,
     unpaidInvoicesAgg,
     activeSubsAgg,
     activeEmployeesCount,
   ] = await Promise.all([
-    Invoice.aggregate([
-      {
-        $match: {
-          ...branchMatch,
-          status: 'paid',
-          $or: [
-            { invoiceDate: { $gte: queryStart, $lte: queryEnd } },
-            { invoiceDate: null, createdAt: { $gte: queryStart, $lte: queryEnd } },
-          ],
-        },
-      },
-      {
-        $addFields: {
-          effectiveDate: { $ifNull: ['$invoiceDate', '$createdAt'] },
-        },
-      },
-      {
-        $group: {
-          _id: { year: { $year: '$effectiveDate' }, month: { $month: '$effectiveDate' } },
-          total: { $sum: { $ifNull: ['$total', 0] } },
-          count: { $sum: 1 },
-        },
-      },
-    ]),
-    FinanceEntry.aggregate([
-      {
-        $match: {
-          ...branchMatch,
-          date: { $gte: queryStart, $lte: queryEnd },
-        },
-      },
-      {
-        $group: {
-          _id: {
-            year: { $year: '$date' },
-            month: { $month: '$date' },
-            type: '$type',
-          },
-          total: { $sum: { $ifNull: ['$amount', 0] } },
-          count: { $sum: 1 },
-        },
-      },
-    ]),
+    // Same helpers as Finance > Profit & Loss: each payment is counted once even when it
+    // is stored both on the invoice/subscription and as a finance entry.
+    resolveInvoicePaymentIncome(branchObjId, queryRange),
+    resolveSubscriptionIncome(branchObjId, queryRange),
+    FinanceEntry.find({ ...branchMatch, date: queryRange }).select('type category title amount date note').lean(),
     Payroll.aggregate([
       {
         $match: {
@@ -1266,6 +1236,12 @@ async function computeProfitAnalysisData({ startDateStr, endDateStr, branch }) {
     }),
   ]);
 
+  const incomeRows = [
+    ...subscriptionIncome.entries,
+    ...rawFinanceEntries.filter((e) => e.type === 'income' && !isInvoiceIncomeEntry(e) && !isSubscriptionIncomeEntry(e)),
+  ];
+  const expenseRows = rawFinanceEntries.filter((e) => e.type === 'expense' && !isPayrollAutoEntry(e));
+
   // Index monthly buckets
   const bucketMap = new Map();
   const ensureBucket = (year, month) => {
@@ -1289,22 +1265,15 @@ async function computeProfitAnalysisData({ startDateStr, endDateStr, branch }) {
     return bucketMap.get(k);
   };
 
-  paidInvoices.forEach((d) => {
-    const b = ensureBucket(d._id.year, d._id.month);
-    b.invoiceRevenue += Number(d.total || 0);
-    b.invoiceCount += Number(d.count || 0);
+  const addRows = (rows, amountField, countField) => rows.forEach((row) => {
+    const d = new Date(row.date);
+    const b = ensureBucket(d.getFullYear(), d.getMonth() + 1);
+    b[amountField] += Number(row.amount || 0);
+    b[countField] += 1;
   });
-
-  financeEntries.forEach((d) => {
-    const b = ensureBucket(d._id.year, d._id.month);
-    if (d._id.type === 'income') {
-      b.financeIncome += Number(d.total || 0);
-      b.incomeEntryCount += Number(d.count || 0);
-    } else if (d._id.type === 'expense') {
-      b.financeExpense += Number(d.total || 0);
-      b.expenseEntryCount += Number(d.count || 0);
-    }
-  });
+  addRows(invoiceIncome.entries, 'invoiceRevenue', 'invoiceCount');
+  addRows(incomeRows, 'financeIncome', 'incomeEntryCount');
+  addRows(expenseRows, 'financeExpense', 'expenseEntryCount');
 
   payrollRows.forEach((d) => {
     if (!d._id?.year || !d._id?.month) return;
@@ -1380,32 +1349,24 @@ async function computeProfitAnalysisData({ startDateStr, endDateStr, branch }) {
   const rangeMonthlyBreakdown = rangeMonthsMeta.map((m) => finalizeBucket(m.year, m.month, 'range'));
 
   // Exact date-level totals for the selected range
-  const [rangeInvExact, rangeFinExact] = await Promise.all([
-    Invoice.aggregate([
-      {
-        $match: {
-          ...branchMatch,
-          status: 'paid',
-          $or: [
-            { invoiceDate: { $gte: rangeStart, $lte: rangeEnd } },
-            { invoiceDate: null, createdAt: { $gte: rangeStart, $lte: rangeEnd } },
-          ],
-        },
-      },
-      { $group: { _id: null, total: { $sum: { $ifNull: ['$total', 0] } }, count: { $sum: 1 } } },
-    ]),
-    FinanceEntry.aggregate([
-      { $match: { ...branchMatch, date: { $gte: rangeStart, $lte: rangeEnd } } },
-      { $group: { _id: '$type', total: { $sum: { $ifNull: ['$amount', 0] } }, count: { $sum: 1 } } },
-    ]),
-  ]);
+  const totalInRange = (rows) => rows.reduce((acc, row) => {
+    const d = new Date(row.date);
+    if (d >= rangeStart && d <= rangeEnd) {
+      acc.total += Number(row.amount || 0);
+      acc.count += 1;
+    }
+    return acc;
+  }, { total: 0, count: 0 });
+  const rangeInvoices = totalInRange(invoiceIncome.entries);
+  const rangeIncome = totalInRange(incomeRows);
+  const rangeExpense = totalInRange(expenseRows);
 
-  const rInvTotal = Math.round(rangeInvExact[0]?.total || 0);
-  const rInvCount = rangeInvExact[0]?.count || 0;
-  const rFinIncome = Math.round(rangeFinExact.find((x) => x._id === 'income')?.total || 0);
-  const rFinIncCount = rangeFinExact.find((x) => x._id === 'income')?.count || 0;
-  const rFinExpense = Math.round(rangeFinExact.find((x) => x._id === 'expense')?.total || 0);
-  const rFinExpCount = rangeFinExact.find((x) => x._id === 'expense')?.count || 0;
+  const rInvTotal = Math.round(rangeInvoices.total);
+  const rInvCount = rangeInvoices.count;
+  const rFinIncome = Math.round(rangeIncome.total);
+  const rFinIncCount = rangeIncome.count;
+  const rFinExpense = Math.round(rangeExpense.total);
+  const rFinExpCount = rangeExpense.count;
   const rPayrollTotal = Math.round(rangeMonthlyBreakdown.reduce((s, m) => s + Number(m.payrollExpense || 0), 0));
   const rPayrollCount = rangeMonthlyBreakdown.reduce((s, m) => s + Number(m.payrollCount || 0), 0);
   const rRevenue = rInvTotal + rFinIncome;
