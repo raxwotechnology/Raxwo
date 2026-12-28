@@ -271,7 +271,7 @@ export async function exportProfitAnalysisPdf({
   y = drawKpiRow(
     doc,
     [
-      { label: 'Range Revenue', value: fmtMoney(rangeSum.revenue), sub: `${rangeSum.invoiceCount || 0} Paid Inv`, color: C.sky, valueColor: C.navy },
+      { label: 'Range Revenue', value: fmtMoney(rangeSum.revenue), sub: `${rangeSum.invoiceCount || 0} Inv Payments`, color: C.sky, valueColor: C.navy },
       { label: 'Range Expenses', value: fmtMoney(rangeSum.expenses), sub: `Incl. Payroll`, color: C.rose, valueColor: C.roseText },
       { label: 'Range Net Profit', value: fmtMoney(rangeSum.profit), sub: `Margin: ${rangeSum.marginPct ?? 0}%`, color: rangeSum.profit >= 0 ? C.emerald : C.rose, valueColor: rangeSum.profit >= 0 ? C.emeraldText : C.roseText },
       { label: 'Past 3M Profit', value: fmtMoney(summary.pastTotalProfit), sub: `Avg: ${fmtMoney(summary.pastAvgProfit)}/mo`, color: C.amber, valueColor: C.navy },
@@ -387,8 +387,8 @@ export async function exportProfitAnalysisPdf({
     margin: { left: margin, right: margin },
     head: [['Category / Source', 'Count', 'Amount (LKR)', 'Notes']],
     body: [
-      ['Paid Invoices Revenue', String(rangeSum.invoiceCount || 0), fmtMoney(rangeSum.invoiceRevenue), 'Realized client invoice payments'],
-      ['Finance Entries (Income)', String(rangeSum.incomeEntryCount || 0), fmtMoney(rangeSum.financeIncome), 'Additional recorded income'],
+      ['Invoice Payments Received', String(rangeSum.invoiceCount || 0), fmtMoney(rangeSum.invoiceRevenue), 'Realized client invoice payments'],
+      ['Finance Entries (Income)', String(rangeSum.incomeEntryCount || 0), fmtMoney(rangeSum.financeIncome), 'Subscriptions & other recorded income'],
       ['Finance Entries (Expenses)', String(rangeSum.expenseEntryCount || 0), fmtMoney(rangeSum.financeExpense), 'Operating & general expenses'],
       ['Payroll Cost (Approved/Paid)', String(rangeSum.payrollCount || 0), fmtMoney(rangeSum.payrollExpense), 'Net salaries committed/paid'],
       ['Open Unpaid/Partial Invoices', String(pipeline.unpaidInvoicesCount || 0), fmtMoney(pipeline.unpaidInvoicesTotal), 'Pending receivable pipeline'],
