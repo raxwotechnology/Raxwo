@@ -31,6 +31,46 @@ function calendarDaysUntilDue(nextDueDate) {
 }
 
 /** Full days past due (0 if still within the due calendar day). */
+/**
+ * Bill dates of a subscription, rebuilt from its schedule.
+ * Every recorded payment moves nextDueDate one cycle forward (see recordPayment
+ * and the upfront payment in createSubscription), so the bills before
+ * nextDueDate are the paid ones (one per payment) and the bills from
+ * nextDueDate onwards are unpaid.
+ */
+function shiftCycle(date, frequency, billingDay, dir) {
+  const months = { quarterly: 3, semi_annual: 6, annual: 12 }[frequency] || 1;
+  const d = new Date(date);
+  d.setDate(1); // avoid 31 Jan + 1 month rolling into March
+  d.setMonth(d.getMonth() + dir * months);
+  const maxDays = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  d.setDate(Math.min(billingDay || new Date(date).getDate(), maxDays));
+  return d;
+}
+
+function subscriptionBills(sub, until) {
+  const bills = [];
+  if (!sub.nextDueDate || !(Number(sub.amount) > 0)) return bills;
+  const freq = sub.billingFrequency || 'monthly';
+  const day = Number(sub.billingDay) || new Date(sub.nextDueDate).getDate();
+  const amount = Number(sub.amount);
+  const end = sub.endDate ? new Date(sub.endDate) : null;
+
+  // Paid bills: one cycle back for each payment
+  let d = new Date(sub.nextDueDate);
+  for (let i = 0; i < (sub.payments || []).length && i < 600; i++) {
+    d = shiftCycle(d, freq, day, -1);
+    bills.push({ dueDate: new Date(d), amount, paid: true });
+  }
+  // Unpaid bills: from nextDueDate forward until the end of the period asked for
+  d = new Date(sub.nextDueDate);
+  for (let i = 0; d <= until && (!end || d <= end) && i < 600; i++) {
+    bills.push({ dueDate: new Date(d), amount, paid: false });
+    d = shiftCycle(d, freq, day, 1);
+  }
+  return bills;
+}
+
 function calcOverdueDays(nextDueDate) {
   if (!nextDueDate) return 0;
   const now = new Date();
@@ -774,12 +814,20 @@ exports.getBillingOverview = async (req, res, next) => {
     }
 
     let totalMRR = 0;
-    let totalOverdue = 0;
+    let totalOverdue = 0;         // all unpaid bills already past due (any month)
+    let totalOverdueSubs = 0;
     let totalCollected = 0;
-    let monthlyCollected = 0;
-    let pendingPayments = 0;
-    let overduePayments = 0;
+    let monthlyCollected = 0;     // money received in the period
+    let expectedInPeriod = 0;     // all bills due in the period (paid + unpaid)
+    let billsInPeriod = 0;
+    let paidBillsAmount = 0;
+    let pendingPayments = 0;      // bills due in the period, date not passed yet
+    let pendingCount = 0;
+    let overduePayments = 0;      // bills due in the period, date passed, unpaid
     let overdueCount = 0;
+    let carriedOver = 0;          // unpaid bills from before the period
+    let carriedOverCount = 0;
+    const until = new Date(Math.max(rangeEnd.getTime(), now.getTime()));
 
     const clientSummaries = {};
 
@@ -813,16 +861,35 @@ exports.getBillingOverview = async (req, res, next) => {
         totalCollected += totalPaid;
       }
 
-      const overdue = calcOverdueDays(s.nextDueDate);
-      const periodRemaining = Math.max(0, monthlyEquiv - collectedInPeriod);
+      // Bills that fall due in the chosen period, and their state
+      const bills = subscriptionBills(s, until);
+      let subOverdueTotal = 0;
+      let periodDue = 0, periodPending = 0, periodOverdue = 0, periodPaid = 0;
+      let periodBillDate = null, periodOverdueDays = 0;
+      bills.forEach((b) => {
+        const late = !b.paid ? calcOverdueDays(b.dueDate) : 0;
+        if (late > 0) subOverdueTotal += b.amount;
+        if (b.dueDate < rangeStart) {
+          if (!b.paid) { carriedOver += b.amount; carriedOverCount++; }
+          return;
+        }
+        if (b.dueDate > rangeEnd) return;
+        periodDue += b.amount;
+        billsInPeriod++;
+        if (!periodBillDate || b.dueDate < periodBillDate) periodBillDate = b.dueDate;
+        if (b.paid) periodPaid += b.amount;
+        else if (late > 0) { periodOverdue += b.amount; overdueCount++; periodOverdueDays = Math.max(periodOverdueDays, late); }
+        else { periodPending += b.amount; pendingCount++; }
+      });
+      expectedInPeriod += periodDue;
+      paidBillsAmount += periodPaid;
+      pendingPayments += periodPending;
+      overduePayments += periodOverdue;
+      if (subOverdueTotal > 0) { totalOverdue += subOverdueTotal; totalOverdueSubs++; }
 
-      if (overdue > 0 && periodRemaining > 0) {
-        totalOverdue += periodRemaining;
-        overduePayments += periodRemaining;
-        overdueCount++;
-      } else if (periodRemaining > 0) {
-        pendingPayments += periodRemaining;
-      }
+      const overdue = calcOverdueDays(s.nextDueDate);
+      const periodRemaining = periodPending + periodOverdue;
+      const periodStatus = periodOverdue > 0 ? 'overdue' : periodPending > 0 ? 'pending' : periodDue > 0 ? 'paid' : 'none';
 
       // Skip orphaned subscriptions (client was deleted) from client grouping
       if (!s.client || !s.client._id) return;
@@ -846,16 +913,23 @@ exports.getBillingOverview = async (req, res, next) => {
           ? s.customServiceType
           : SUBSCRIPTION_TYPE_LABELS[s.subscriptionType] || s.subscriptionType,
         amount: s.amount,
-        status: overdue > 0 && periodRemaining > 0 ? 'overdue' : periodRemaining > 0 ? 'unpaid' : 'paid',
+        billingFrequency: s.billingFrequency,
+        // state of this subscription's bill(s) in the chosen period
+        periodStatus,                 // 'paid' | 'pending' | 'overdue' | 'none' (no bill this period)
+        periodDue,
+        periodBillDate,
+        periodOverdueDays,
+        status: periodStatus,
         overdueDays: overdue,
         nextDueDate: s.nextDueDate,
         remaining: periodRemaining,
         collectedThisMonth: collectedInPeriod,
       });
-      clientSummaries[clientId].totalDue += monthlyEquiv;
+      clientSummaries[clientId].totalDue += periodDue;
       clientSummaries[clientId].totalPaid += collectedInPeriod;
-      if (overdue > 0 && periodRemaining > 0) {
-        clientSummaries[clientId].overdueAmount += periodRemaining;
+      clientSummaries[clientId].pendingAmount = (clientSummaries[clientId].pendingAmount || 0) + periodPending;
+      if (periodOverdue > 0) {
+        clientSummaries[clientId].overdueAmount += periodOverdue;
         clientSummaries[clientId].overdueSubs++;
       }
     });
@@ -902,9 +976,16 @@ exports.getBillingOverview = async (req, res, next) => {
       totalOverdue: Math.round(totalOverdue),
       totalCollected: Math.round(totalCollected),
       monthlyCollected: Math.round(monthlyCollected),
+      totalOverdueSubs,
+      expectedInPeriod: Math.round(expectedInPeriod),
+      billsInPeriod,
+      paidBillsAmount: Math.round(paidBillsAmount),
       pendingPayments: Math.round(pendingPayments),
+      pendingCount,
       overduePayments: Math.round(overduePayments),
       overdueCount,
+      carriedOver: Math.round(carriedOver),
+      carriedOverCount,
       activeCount: subs.filter(s => s.status === 'active').length,
       totalSubscriptions: subs.length,
       clientSummaries: Object.values(clientSummaries),
@@ -912,8 +993,9 @@ exports.getBillingOverview = async (req, res, next) => {
       monthlyRevenue,
       typeDist: Object.entries(typeDist).map(([name, value]) => ({ name, value })),
       selectedPeriod: {
-        startDate: rangeStart.toISOString().split('T')[0],
-        endDate: rangeEnd.toISOString().split('T')[0],
+        // local dates (toISOString is UTC and would show the day before in Sri Lanka)
+        startDate: `${rangeStart.getFullYear()}-${String(rangeStart.getMonth() + 1).padStart(2, '0')}-${String(rangeStart.getDate()).padStart(2, '0')}`,
+        endDate: `${rangeEnd.getFullYear()}-${String(rangeEnd.getMonth() + 1).padStart(2, '0')}-${String(rangeEnd.getDate()).padStart(2, '0')}`,
       },
     };
 
