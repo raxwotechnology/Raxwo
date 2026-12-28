@@ -57,8 +57,24 @@ exports.getTargets = async (req, res, next) => {
         ];
       }
     } else {
-      if (employee) query.employee = employee;
-      if (manager) query.manager = manager;
+      if (employee) {
+        query.employee = employee;
+      } else if (manager === 'unassigned') {
+        const empIds = await Employee.find({
+          $or: [{ manager: null }, { manager: { $exists: false } }],
+          status: { $in: ['active', 'internship', 'contract', 'on_leave'] },
+        }).select('_id');
+        query.employee = { $in: empIds.map(e => e._id) };
+      } else if (manager) {
+        const empIds = await Employee.find({
+          manager,
+          status: { $in: ['active', 'internship', 'contract', 'on_leave'] },
+        }).select('_id');
+        query.$or = [
+          { manager },
+          { employee: { $in: empIds.map(e => e._id) } },
+        ];
+      }
     }
 
     const targets = await Target.find(query)

@@ -55,13 +55,14 @@ exports.getSiteSettings = async (req, res, next) => {
       return res.json({ success: true, settings: settingsCache });
     }
     let settings = await SiteSetting.findOne()
-      .select('-__v')
+      .select('-__v -geminiApiKey')
       .lean();
     if (!settings) {
       const created = await SiteSetting.create({});
       settings = created.toObject ? created.toObject() : created;
     }
-    const plain = settings;
+    const plain = { ...settings };
+    delete plain.geminiApiKey;
     if (plain.logoUrl) plain.logoUrl = toRelativeUploadUrl(plain.logoUrl);
     if (plain.sealUrl) plain.sealUrl = toRelativeUploadUrl(plain.sealUrl);
     if (plain.letterheadUrl) plain.letterheadUrl = toRelativeUploadUrl(plain.letterheadUrl);
@@ -79,6 +80,8 @@ exports.getSiteSettings = async (req, res, next) => {
 exports.updateSiteSettings = async (req, res, next) => {
   try {
     const body = { ...req.body };
+    // Never allow overwriting Gemini secret via general public/settings body unless explicitly empty-checked via dedicated endpoint
+    delete body.geminiApiKey;
     const normalizeUrl = (key) => {
       if (!(key in body)) return;
       const raw = String(body[key] || '').trim();

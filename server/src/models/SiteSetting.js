@@ -57,6 +57,10 @@ const siteSettingSchema = new mongoose.Schema({
     system: { type: Boolean, default: true },
   },
   messageAutoDeleteDays: { type: Number, default: 0 }, // 0 = disabled
+
+  /** Gemini Pro API configuration (never exposed publicly via /api/site-settings) */
+  geminiApiKey: { type: String, default: '', select: false },
+  geminiModel: { type: String, default: 'gemini-2.5-pro' },
 }, { timestamps: true });
 
 module.exports = mongoose.model('SiteSetting', siteSettingSchema);

@@ -19,6 +19,7 @@ import {
 } from 'recharts';
 import api from '../../lib/api';
 import useAuthStore from '../../store/authStore';
+import { loadSocialApiKeys } from '../../lib/socialApiKeys';
 
 const formatNum = (num) => {
   if (num >= 1000000) return (num / 1000000).toFixed(1) + 'M';
@@ -60,6 +61,9 @@ const genTrend = (currentTotal, days, volatility = 0.05) => {
 
 export default function SocialAnalytics() {
   const [timeframe, setTimeframe] = useState('30d');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [aiSocialRes, setAiSocialRes] = useState(null);
   const [selectedPlatform, setSelectedPlatform] = useState('all');
   const [isExportingPDF, setIsExportingPDF] = useState(false);
   const [showAssignModal, setShowAssignModal] = useState(false);
@@ -123,6 +127,38 @@ export default function SocialAnalytics() {
     onSuccess: () => { qc.invalidateQueries({ queryKey: ['social-assignments'] }); toast.success('Assignment removed'); },
   });
 
+  const { data: geminiConfigData } = useQuery({
+    queryKey: ['gemini-config-status'],
+    queryFn: () => api.get('/system-metrics/gemini-config').then(r => r.data),
+    enabled: isAdmin,
+    staleTime: 30_000,
+  });
+
+  const runSocialAiMut = useMutation({
+    mutationFn: (summary) =>
+      api.post('/platform-data/ai-analysis', {
+        platform: selectedPlatform,
+        timeframe,
+        startDate: startDate || undefined,
+        endDate: endDate || undefined,
+        credentials: loadSocialApiKeys(),
+        summary,
+      }).then(r => r.data),
+    onSuccess: (res) => {
+      setAiSocialRes(res);
+      if (res.ai?.provider === 'gemini') {
+        toast.success(`Gemini Pro social updates generated (${res.ai.modelUsed})!`);
+      } else if (res.ai?.geminiConfigured) {
+        toast.error(`Gemini failed, showing baseline updates: ${res.ai.geminiError}`);
+      } else {
+        toast('Showing baseline updates — connect Gemini Pro API in Analytics for live AI updates', { icon: 'ℹ️' });
+      }
+    },
+    onError: (err) => {
+      toast.error(err.response?.data?.message || 'Failed to generate AI social updates');
+    },
+  });
+
   const assignments = assignData || [];
   const employees = empData?.employees || [];
 
@@ -131,7 +167,13 @@ export default function SocialAnalytics() {
     ? PLATFORMS
     : PLATFORMS.filter(p => p.id === 'all' || myPlatforms.includes(p.id));
 
-  const daysCount = timeframe === 'today' ? 1 : timeframe === '7d' ? 7 : timeframe === '90d' ? 90 : 30;
+  const daysCount = useMemo(() => {
+    if (startDate && endDate) {
+      const diff = Math.ceil((new Date(endDate) - new Date(startDate)) / 86400000) + 1;
+      if (diff > 0 && diff <= 365) return diff;
+    }
+    return timeframe === 'today' ? 1 : timeframe === '7d' ? 7 : timeframe === '90d' ? 90 : 30;
+  }, [timeframe, startDate, endDate]);
 
   // Derive advanced analytics based on real base data
   const insights = useMemo(() => {
@@ -318,19 +360,57 @@ export default function SocialAnalytics() {
   };
 
   const chartColor = SOCIAL_COLORS[selectedPlatform] || SOCIAL_COLORS.all;
+  const geminiStatus = aiSocialRes?.geminiStatus || geminiConfigData || { configured: false, model: 'gemini-2.5-pro' };
+  const liveAi = aiSocialRes?.ai?.analysis || null;
+  const effectiveRecommendations = liveAi?.aiRecommendations || insights.aiRecommendations;
+  const effectiveDoList = liveAi?.doList || insights.doList;
+  const effectiveDontList = liveAi?.dontList || insights.dontList;
+  const effectiveStrategies = liveAi?.strategies || insights.strategies;
 
   return (
     <div className="space-y-6 pb-10 animate-fade-in relative">
       {/* Header & Filters */}
       <div className="flex flex-col lg:flex-row justify-between items-start lg:items-end gap-4 bg-white p-6 rounded-3xl shadow-sm border border-gray-100">
         <div>
-          <h1 className="text-3xl font-black bg-clip-text text-transparent bg-gradient-to-r from-indigo-600 to-purple-600 font-heading mb-1 flex items-center gap-2">
-            <FiZap className="text-indigo-500" /> AI Analytics Dashboard
-          </h1>
-          <p className="text-gray-500 text-sm">Real-time deep insights and AI-driven growth strategies</p>
+          <div className="flex items-center gap-2 flex-wrap mb-1">
+            <h1 className="text-3xl font-black bg-clip-text text-transparent bg-gradient-to-r from-indigo-600 to-purple-600 font-heading flex items-center gap-2">
+              <FiZap className="text-indigo-500" /> AI Analytics Dashboard
+            </h1>
+            {geminiStatus.configured ? (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                <FiCheckCircle size={11} /> {geminiStatus.model} Connected
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
+                Gemini Not Connected
+              </span>
+            )}
+          </div>
+          <p className="text-gray-500 text-sm">Real-time deep insights, periodic updates, and Gemini Pro growth strategies</p>
         </div>
 
         <div className="flex flex-col sm:flex-row flex-wrap items-center gap-3">
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => runSocialAiMut.mutate({
+                activeTotal: insights.activeTotal,
+                reach: insights.reach,
+                impressions: insights.impressions,
+                activeEngagements: insights.activeEngagements,
+                engRate: insights.engRate,
+              })}
+              disabled={runSocialAiMut.isPending}
+              className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all disabled:opacity-60 cursor-pointer"
+            >
+              {runSocialAiMut.isPending ? (
+                <><span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Updating...</>
+              ) : (
+                <><FiZap size={13} /> Run Gemini AI Update</>
+              )}
+            </button>
+          )}
+
           {/* Assign Employee Button (admin only) */}
           {isAdmin && (
             <button onClick={() => setShowAssignModal(true)} className="btn-outline btn-sm gap-2 text-indigo-700 border-indigo-200 hover:bg-indigo-50">
@@ -352,12 +432,20 @@ export default function SocialAnalytics() {
           <div className="flex bg-gray-100 p-1 rounded-xl">
             {['today', '7d', '30d', '90d'].map(t => (
               <button
-                key={t} onClick={() => setTimeframe(t)}
-                className={`px-4 py-1.5 text-xs font-bold rounded-lg capitalize transition-all ${timeframe === t ? 'bg-white text-indigo-600 shadow' : 'text-gray-500 hover:text-gray-800'}`}
+                key={t} onClick={() => { setTimeframe(t); setStartDate(''); setEndDate(''); }}
+                className={`px-4 py-1.5 text-xs font-bold rounded-lg capitalize transition-all ${timeframe === t && !startDate ? 'bg-white text-indigo-600 shadow' : 'text-gray-500 hover:text-gray-800'}`}
               >
                 {t === 'today' ? 'Today' : `Last ${t}`}
               </button>
             ))}
+          </div>
+
+          {/* Custom Date Range */}
+          <div className="flex items-center gap-1.5 bg-gray-50 px-2.5 py-1 rounded-xl border border-gray-200">
+            <FiCalendar size={13} className="text-indigo-500" />
+            <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="bg-transparent text-xs font-medium text-gray-700 focus:outline-none" />
+            <span className="text-gray-400 text-xs">→</span>
+            <input type="date" value={endDate} min={startDate || undefined} onChange={e => setEndDate(e.target.value)} className="bg-transparent text-xs font-medium text-gray-700 focus:outline-none" />
           </div>
 
           {/* Platform Selector — filtered for employees */}
@@ -372,6 +460,44 @@ export default function SocialAnalytics() {
       </div>
 
       <div ref={dashboardRef} className="space-y-6 bg-[#f8fafc] p-2 -mx-2">
+        {/* Gemini Pro Time-Based Social Updates */}
+        {liveAi && (
+          <div className="bg-gradient-to-br from-purple-50 via-white to-indigo-50 rounded-3xl p-6 border border-purple-200 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-lg font-bold text-indigo-950 flex items-center gap-2">
+                <FiZap className="text-purple-600" />
+                Gemini Pro Time-Based Social Updates
+                <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-700">
+                  {aiSocialRes?.ai?.provider === 'gemini' ? aiSocialRes.ai.modelUsed : 'Baseline'}
+                </span>
+              </h3>
+              {liveAi.nextPeriodForecast && (
+                <div className="flex items-center gap-3 text-xs font-semibold text-indigo-800 bg-white px-3 py-1.5 rounded-xl border border-indigo-100">
+                  <span>Next Period Growth: <strong className="text-emerald-600">+{liveAi.nextPeriodForecast.projectedFollowerGrowthPct}%</strong></span>
+                  <span>Est. Eng. Rate: <strong className="text-indigo-600">{liveAi.nextPeriodForecast.projectedEngagementRate}%</strong></span>
+                </div>
+              )}
+            </div>
+            <p className="text-sm text-slate-700 leading-relaxed">{liveAi.executiveSummary}</p>
+            {Array.isArray(liveAi.periodicUpdates) && liveAi.periodicUpdates.length > 0 && (
+              <div className="grid md:grid-cols-3 gap-4">
+                {liveAi.periodicUpdates.map((u, idx) => (
+                  <div key={idx} className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-600">{u.period}</span>
+                      <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
+                        u.impact === 'high' ? 'bg-emerald-50 text-emerald-700' : u.impact === 'low' ? 'bg-slate-100 text-slate-600' : 'bg-amber-50 text-amber-700'
+                      }`}>{u.impact} impact</span>
+                    </div>
+                    <p className="text-sm font-bold text-slate-800">{u.focus}</p>
+                    <p className="text-xs text-slate-600 leading-relaxed">{u.update}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* 1. Global KPIs */}
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
           {[
@@ -512,7 +638,7 @@ export default function SocialAnalytics() {
             <h3 className="text-xl font-bold mb-2 flex items-center gap-2 text-blue-900"><FiZap className="text-blue-600" /> AI-Powered Growth Suggestions</h3>
             <p className="text-blue-700 text-sm mb-6">Generated based on your recent engagement and reach velocity.</p>
             <div className="space-y-4">
-              {insights.aiRecommendations.map((rec, i) => (
+              {effectiveRecommendations.map((rec, i) => (
                 <div key={i} className="bg-white/60 border border-white rounded-2xl p-4 shadow-sm backdrop-blur-sm">
                   <h4 className="font-bold text-blue-900 flex items-center gap-2 mb-1">
                     {rec.type === 'content' && <FiVideo />}
@@ -578,7 +704,7 @@ export default function SocialAnalytics() {
               <div className="bg-white p-6 rounded-3xl border border-gray-100 shadow-sm border-l-4 border-l-emerald-500">
                 <h4 className="text-lg font-bold text-emerald-700 mb-4 flex items-center gap-2"><FiCheckCircle size={20} /> What You SHOULD Do</h4>
                 <ul className="space-y-3">
-                  {insights.doList.map((item, i) => (
+                  {effectiveDoList.map((item, i) => (
                     <motion.li key={i} initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }}
                       className="flex items-start gap-3 text-sm text-gray-700 font-medium">
                       <span className="w-6 h-6 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center text-xs font-black shrink-0 mt-0.5 border border-emerald-100">{i + 1}</span>
@@ -590,7 +716,7 @@ export default function SocialAnalytics() {
               <div className="bg-white p-6 rounded-3xl border border-gray-100 shadow-sm border-l-4 border-l-rose-500">
                 <h4 className="text-lg font-bold text-rose-700 mb-4 flex items-center gap-2"><FiXCircle size={20} /> What You Should NOT Do</h4>
                 <ul className="space-y-3">
-                  {insights.dontList.map((item, i) => (
+                  {effectiveDontList.map((item, i) => (
                     <motion.li key={i} initial={{ opacity: 0, x: 10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }}
                       className="flex items-start gap-3 text-sm text-gray-700 font-medium">
                       <span className="w-6 h-6 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center text-xs font-black shrink-0 mt-0.5 border border-rose-100">{i + 1}</span>
@@ -604,7 +730,7 @@ export default function SocialAnalytics() {
             <div className="bg-gradient-to-r from-blue-50 via-indigo-50 to-purple-50 p-6 rounded-3xl border border-indigo-100 shadow-sm">
               <h4 className="text-xl font-bold text-indigo-900 mb-6 flex items-center gap-2"><FiZap className="text-indigo-600" /> High-Impact Growth Strategies</h4>
               <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {insights.strategies.map((s, i) => (
+                {effectiveStrategies.map((s, i) => (
                   <motion.div key={i} initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} transition={{ delay: i * 0.1 }}
                     className="flex items-start gap-3 p-4 bg-white/60 backdrop-blur rounded-2xl border border-white shadow-sm hover:shadow-md transition-all">
                     <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 text-white flex items-center justify-center text-sm font-black shrink-0 shadow-inner">{i + 1}</span>

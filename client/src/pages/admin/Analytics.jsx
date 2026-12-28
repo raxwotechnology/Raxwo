@@ -9,6 +9,7 @@ import {
 } from 'recharts'
 import { FiCalendar, FiUsers, FiDollarSign, FiFolder } from 'react-icons/fi'
 import { formatMoney, chartMoneyTick, tooltipMoney } from '../../lib/currencies'
+import ProfitAnalysisSection from '../../components/analytics/ProfitAnalysisSection'
 
 const COLORS = ['#2563EB','#22C55E','#F59E0B','#EF4444','#8B5CF6','#06B6D4','#F97316']
 const MONTHS_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
@@ -161,6 +162,16 @@ export default function AdminAnalytics() {
           </AreaChart>
         </ResponsiveContainer>
       </div>
+
+      {/* Profit Analysis: Past 3 Months vs Next 3 Months Forecast (Gemini Pro AI) */}
+      <ProfitAnalysisSection
+        startDate={startDate}
+        endDate={endDate}
+        onStartDateChange={setStartDate}
+        onEndDateChange={setEndDate}
+        branchFilter={branchFilter}
+        branchName={branches.find(b => String(b._id) === String(branchFilter))?.name || 'All Branches'}
+      />
 
       {/* Payroll + Dept */}
       <div className="grid lg:grid-cols-2 gap-5">

@@ -316,6 +316,36 @@ exports.generatePayroll = async (req, res, next) => {
   } catch (err) { next(err); }
 };
 
+/**
+ * Returns true only if a payroll record/snapshot has ANY payable amount:
+ * basic salary, allowances, OT, bonus, commission, project allocation,
+ * incentives, other additions, or positive gross/net salary.
+ * Non-paid employees (0 across everything) must not appear in Payroll.
+ */
+function hasPayableAmount(p) {
+  if (!p) return false;
+  const projectSum = Array.isArray(p.projectAllocations)
+    ? p.projectAllocations.reduce((s, a) => s + Number(a?.amount || 0), 0)
+    : 0;
+  const additionsSum = Array.isArray(p.otherAdditions)
+    ? p.otherAdditions.reduce((s, a) => s + Number(a?.amount || 0), 0)
+    : 0;
+  const totalPayable =
+    Number(p.basicSalary || 0) +
+    Number(p.allowances || 0) +
+    Number(p.otPay || 0) +
+    Number(p.overtime || 0) +
+    Number(p.bonus || 0) +
+    Number(p.targetBonus || 0) +
+    Number(p.commissions || 0) +
+    Number(p.projectCommissions || 0) +
+    Number(p.incentives || 0) +
+    Number(p.totalAdditions || 0) +
+    projectSum +
+    additionsSum;
+  return totalPayable > 0 || Number(p.grossSalary || 0) > 0 || Number(p.netSalary || 0) > 0;
+}
+
 // @desc    Generate payroll for ALL employees
 // @route   POST /api/payroll/generate-all
 exports.generateAllPayroll = async (req, res, next) => {
@@ -326,9 +356,42 @@ exports.generateAllPayroll = async (req, res, next) => {
     const employees = await Employee.find(query);
     const results = [];
     const errors = [];
+    let skippedUnpaid = 0;
 
     for (const emp of employees) {
       try {
+        // Check whether this employee has any payable amount or project assignment before creating a draft
+        const [snapshot, projAlloc, autoComm] = await Promise.all([
+          computePayrollSnapshot(emp._id, month, year).catch(() => null),
+          computeProjectAllocations(emp, month, year).catch(() => ({ projectSalaryAlloc: 0, projectCommissionAlloc: 0, projectLines: [] })),
+          computeAutoCommission(emp, month, year).catch(() => ({ autoCommission: 0 })),
+        ]);
+        const hasProjectPay =
+          Number(projAlloc.projectSalaryAlloc || 0) > 0 ||
+          Number(projAlloc.projectCommissionAlloc || 0) > 0 ||
+          Number(autoComm.autoCommission || 0) > 0;
+        const empHasBasePay = Number(emp.basicSalary || 0) > 0 || Number(emp.allowances || 0) > 0;
+        if (!empHasBasePay && !hasProjectPay && !hasPayableAmount(snapshot)) {
+          skippedUnpaid += 1;
+          // Remove any existing empty zero-value draft so it never clutters Payroll
+          await Payroll.deleteOne({
+            employee: emp._id,
+            month: Number(month),
+            year: Number(year),
+            status: 'draft',
+            basicSalary: { $lte: 0 },
+            allowances: { $lte: 0 },
+            otPay: { $lte: 0 },
+            overtime: { $lte: 0 },
+            bonus: { $lte: 0 },
+            commissions: { $lte: 0 },
+            projectCommissions: { $lte: 0 },
+            grossSalary: { $lte: 0 },
+            netSalary: { $lte: 0 },
+          });
+          continue;
+        }
+
         const sync = await syncPayrollForEmployee(emp._id, month, year, {
           source: 'bulk_generate',
           module: 'payroll',
@@ -340,7 +403,12 @@ exports.generateAllPayroll = async (req, res, next) => {
           errors.push({ employeeId: emp._id, message: 'Already paid' });
           continue;
         }
-        if (sync.payroll) results.push(sync.payroll);
+        if (sync.payroll && hasPayableAmount(sync.payroll)) {
+          results.push(sync.payroll);
+        } else if (sync.payroll && sync.payroll.status === 'draft') {
+          await Payroll.findByIdAndDelete(sync.payroll._id);
+          skippedUnpaid += 1;
+        }
       } catch (e) {
         errors.push({ employeeId: emp._id, message: e.message });
       }
@@ -348,9 +416,9 @@ exports.generateAllPayroll = async (req, res, next) => {
     
     await createAuditLog({
       user: req.user, action: 'create', module: 'payroll',
-      description: `Generated payroll batch for ${results.length} employees (${month}/${year})`,
+      description: `Generated payroll batch for ${results.length} payable employees (${skippedUnpaid} non-paid skipped) (${month}/${year})`,
     });
-    res.status(201).json({ success: true, generated: results.length, errors, results });
+    res.status(201).json({ success: true, generated: results.length, skippedUnpaid, errors, results });
   } catch (err) { next(err); }
 };
 
@@ -358,7 +426,7 @@ exports.generateAllPayroll = async (req, res, next) => {
 // @route   GET /api/payroll
 exports.getPayrolls = async (req, res, next) => {
   try {
-    const { month, year, employee, status, branch } = req.query;
+    const { month, year, employee, status, branch, includeUnpaid } = req.query;
     let query = {};
     if (month) query.month = Number(month);
     if (year) query.year = Number(year);
@@ -374,13 +442,19 @@ exports.getPayrolls = async (req, res, next) => {
       }
     }
 
-    const payrolls = await Payroll.find(query)
+    const rawPayrolls = await Payroll.find(query)
       .populate({ path: 'employee', populate: { path: 'userId', select: 'name email avatar' } })
       .populate('bankAccount', 'bankName accountNumber branchName currentBalance')
       .populate('deductedLoans')
       .sort({ year: -1, month: -1 })
       .lean();
-    res.json({ success: true, count: payrolls.length, payrolls });
+
+    // Hide non-paid employees (0 basic, 0 allowances, 0 OT, 0 bonus, 0 project commissions, 0 gross/net)
+    const showAll = includeUnpaid === '1' || includeUnpaid === 'true';
+    const payrolls = showAll ? rawPayrolls : rawPayrolls.filter(hasPayableAmount);
+    const hiddenUnpaidCount = rawPayrolls.length - payrolls.length;
+
+    res.json({ success: true, count: payrolls.length, hiddenUnpaidCount, payrolls });
   } catch (err) { next(err); }
 };
 

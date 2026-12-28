@@ -288,8 +288,17 @@ exports.getLeaves = async (req, res, next) => {
     } else {
       if (employee) {
         query.employee = employee;
+      } else if (manager === 'unassigned') {
+        const empIds = await Employee.find({
+          $or: [{ manager: null }, { manager: { $exists: false } }],
+          status: { $in: ['active', 'internship', 'contract', 'on_leave'] },
+        }).select('_id');
+        query.employee = { $in: empIds.map(e => e._id) };
       } else if (manager) {
-        const empIds = await Employee.find({ manager }).select('_id');
+        const empIds = await Employee.find({
+          manager,
+          status: { $in: ['active', 'internship', 'contract', 'on_leave'] },
+        }).select('_id');
         query.employee = { $in: empIds.map(e => e._id) };
       } else if (branch) {
         const empIds = await Employee.find({ branch }).select('_id');
@@ -304,13 +313,75 @@ exports.getLeaves = async (req, res, next) => {
     }
 
     const leaves = await Leave.find(query)
-      .populate({ path: 'employee', populate: { path: 'userId', select: 'name email avatar' } })
+      .populate({
+        path: 'employee',
+        populate: [
+          { path: 'userId', select: 'name email avatar role' },
+          { path: 'manager', select: 'name email avatar role' },
+        ],
+      })
       .populate('approvedBy', 'name')
       .sort({ createdAt: -1 })
       .limit(500)
       .lean();
 
-    res.json({ success: true, count: leaves.length, leaves });
+    // Attach live policy & remaining balance info to every leave request
+    const empCache = new Map();
+    const enrichedLeaves = [];
+    for (const leave of leaves) {
+      const empObj = leave.employee;
+      const empId = empObj?._id ? String(empObj._id) : null;
+      let policyBalance = null;
+
+      if (empId) {
+        if (!empCache.has(empId)) {
+          const [policy, balances] = await Promise.all([
+            getPolicyForEmployee(empObj),
+            getEmployeeBalances(empId),
+          ]);
+          empCache.set(empId, { policy, balances });
+        }
+        const { policy, balances } = empCache.get(empId);
+        const typeKey = leave.leaveType === 'sick' ? 'medical' : leave.leaveType;
+        const isUnlimited = typeKey === 'no_pay' || typeKey === 'unpaid';
+        const bal = balances?.[typeKey] || balances?.[leave.leaveType] || null;
+        const quota = isUnlimited ? null : Number(bal?.quota ?? 0);
+        const used = Number(bal?.used ?? 0);
+        const remaining = isUnlimited ? null : parseFloat(Math.max(0, quota - used).toFixed(2));
+        const exceededBy = isUnlimited ? 0 : parseFloat(Math.max(0, used - quota).toFixed(2));
+        const reqDays = Number(leave.days || 0);
+        const isPending = leave.status === 'pending';
+        const afterApprovalUsed = isPending ? parseFloat((used + reqDays).toFixed(2)) : used;
+        const afterApprovalRemaining = isUnlimited ? null : parseFloat(Math.max(0, quota - afterApprovalUsed).toFixed(2));
+        const wouldExceedBy = isUnlimited ? 0 : parseFloat(Math.max(0, afterApprovalUsed - quota).toFixed(2));
+        const isExhausted = !isUnlimited && quota !== null && remaining <= 0;
+
+        policyBalance = {
+          policyName: policy?.name || 'System Default Policy',
+          leaveType: leave.leaveType,
+          quota,
+          used,
+          remaining,
+          exceededBy,
+          isUnlimited,
+          isExhausted,
+          afterApprovalRemaining,
+          wouldExceedBy,
+          isDefaultPolicy: !policy,
+        };
+      }
+
+      enrichedLeaves.push({
+        ...leave,
+        policyBalance,
+        insufficientBalance: Boolean(
+          leave.insufficientBalance ||
+          (policyBalance && !policyBalance.isUnlimited && (policyBalance.isExhausted || policyBalance.wouldExceedBy > 0))
+        ),
+      });
+    }
+
+    res.json({ success: true, count: enrichedLeaves.length, leaves: enrichedLeaves });
   } catch (err) { next(err); }
 };
 

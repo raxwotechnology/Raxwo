@@ -7,13 +7,35 @@ import useAuthStore from '../../store/authStore'
 import { mediaUrl } from '../../lib/media'
 import UserAvatar from '../../components/ui/UserAvatar'
 import { useDeleteWithPassword } from '../../components/admin/DeletePasswordGate'
+import { useSiteBranding } from '../../hooks/useSiteBranding'
+import { generateTeamHubPdfReport } from '../../lib/teamHubPdfReport'
 import {
   FiUsers, FiUser, FiCalendar, FiClock, FiCheckCircle, FiAlertCircle,
   FiBriefcase, FiSearch, FiPhone, FiMail,
   FiFileText, FiMessageSquare, FiLayers,
   FiShield, FiUserCheck, FiBookOpen, FiX, FiActivity,
-  FiTarget, FiUserPlus, FiAward, FiTrendingUp, FiEdit2, FiPlus, FiTrash2, FiBarChart2
+  FiTarget, FiUserPlus, FiAward, FiTrendingUp, FiEdit2, FiPlus, FiTrash2, FiBarChart2, FiDownload
 } from 'react-icons/fi'
+
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+]
+
+function toDateInputValue(date) {
+  const y = date.getFullYear()
+  const m = String(date.getMonth() + 1).padStart(2, '0')
+  const d = String(date.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+function getInclusiveDayCount(startStr, endStr) {
+  if (!startStr || !endStr) return 0
+  const s = new Date(`${startStr}T00:00:00`)
+  const e = new Date(`${endStr}T00:00:00`)
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || e < s) return 0
+  return Math.floor((e - s) / 86400000) + 1
+}
 
 function highlightMatch(text, query) {
   if (!query || !text) return text
@@ -45,6 +67,8 @@ export default function TeamHub({ isManagerView = false }) {
   const { user } = useAuthStore()
   const qc = useQueryClient()
   const isAdmin = user?.role === 'admin' && !isManagerView
+  const { settings: siteSettings } = useSiteBranding()
+  const [exportingPdf, setExportingPdf] = useState(false)
 
   // Selection states
   const [selectedLeaderId, setSelectedLeaderId] = useState(isAdmin ? 'all' : (user?._id || 'all'))
@@ -90,11 +114,18 @@ export default function TeamHub({ isManagerView = false }) {
   const [commentLogId, setCommentLogId] = useState(null)
   const [newComment, setNewComment] = useState('')
 
-  // Attendance Month & Year filter
+  // Attendance Month / Year & Date Range filter
   const currentYear = new Date().getFullYear()
   const currentMonth = new Date().getMonth() + 1
+  const [attFilterMode, setAttFilterMode] = useState('month') // 'month' | 'range'
   const [attMonth, setAttMonth] = useState(currentMonth)
   const [attYear, setAttYear] = useState(currentYear)
+  const [attStartDate, setAttStartDate] = useState(() => {
+    const d = new Date()
+    d.setDate(d.getDate() - 6)
+    return toDateInputValue(d)
+  })
+  const [attEndDate, setAttEndDate] = useState(() => toDateInputValue(new Date()))
 
   // 1. Fetch Leaders Summary (Admin and Managers)
   const { data: leadersSummaryData } = useQuery({
@@ -221,10 +252,27 @@ export default function TeamHub({ isManagerView = false }) {
   }, [allEmployees, modalMemberSearch, modalMemberType, assignLeaderTarget])
 
   // Current selected employee object (if single employee is picked)
-  const selectedEmployee = useMemo(() => {
+  const listSelectedEmployee = useMemo(() => {
     if (selectedEmpId === 'all') return null
     return allEmployees.find(e => String(e._id) === String(selectedEmpId)) || null
   }, [allEmployees, selectedEmpId])
+
+  const { data: selectedEmployeeDetail } = useQuery({
+    queryKey: ['team-hub-employee-detail', selectedEmpId],
+    queryFn: () => api.get(`/employees/${selectedEmpId}`).then(r => r.data?.employee),
+    enabled: Boolean(selectedEmpId && selectedEmpId !== 'all'),
+  })
+
+  const selectedEmployee = useMemo(() => {
+    if (selectedEmpId === 'all') return null
+    if (!listSelectedEmployee && !selectedEmployeeDetail) return null
+    return {
+      ...(listSelectedEmployee || {}),
+      ...(selectedEmployeeDetail || {}),
+      userId: selectedEmployeeDetail?.userId || listSelectedEmployee?.userId,
+      manager: selectedEmployeeDetail?.manager || listSelectedEmployee?.manager,
+    }
+  }, [selectedEmpId, listSelectedEmployee, selectedEmployeeDetail])
 
   // 3. Fetch Leaves (for selected employee or team)
   const { data: leavesData, isLoading: loadingLeaves } = useQuery({
@@ -233,15 +281,20 @@ export default function TeamHub({ isManagerView = false }) {
       const params = new URLSearchParams()
       if (selectedEmpId !== 'all') {
         params.set('employee', selectedEmpId)
-      } else if (effectiveLeaderId !== 'all' && effectiveLeaderId !== 'unassigned') {
+      } else if (effectiveLeaderId === 'unassigned') {
+        params.set('manager', 'unassigned')
+      } else if (effectiveLeaderId !== 'all') {
         params.set('manager', effectiveLeaderId)
       }
       const qs = params.toString()
       return api.get(`/leaves${qs ? '?' + qs : ''}`).then(r => r.data)
     },
-    enabled: activeTab === 'leaves' || activeTab === 'overview',
   })
-  const leavesList = leavesData?.leaves || []
+  const leavesList = useMemo(() => {
+    const raw = leavesData?.leaves || []
+    if (selectedEmpId === 'all') return raw
+    return raw.filter(l => String(l.employee?._id || l.employee) === String(selectedEmpId))
+  }, [leavesData, selectedEmpId])
 
   // Fetch Leave Balances for selected employee
   const { data: balanceData } = useQuery({
@@ -252,22 +305,52 @@ export default function TeamHub({ isManagerView = false }) {
   const leaveBalances = balanceData?.balances || {}
 
   // 4. Fetch Attendance (for selected employee or team)
+  const isInvalidDateRange = attFilterMode === 'range' && attStartDate && attEndDate && attEndDate < attStartDate
+  const attRangeDayCount = useMemo(
+    () => (attFilterMode === 'range' ? getInclusiveDayCount(attStartDate, attEndDate) : 0),
+    [attFilterMode, attStartDate, attEndDate],
+  )
+  const attendancePeriodLabel = useMemo(() => {
+    if (attFilterMode === 'range' && attStartDate && attEndDate) {
+      const fmt = (s) => new Date(`${s}T00:00:00`).toLocaleDateString('en-LK', { day: 'numeric', month: 'short', year: 'numeric' })
+      return `${fmt(attStartDate)} – ${fmt(attEndDate)}`
+    }
+    return `${MONTH_NAMES[(Number(attMonth) || 1) - 1] || ''} ${attYear}`
+  }, [attFilterMode, attStartDate, attEndDate, attMonth, attYear])
+  const attendanceShortLabel = useMemo(() => {
+    if (attFilterMode === 'range' && attStartDate && attEndDate) {
+      return attRangeDayCount > 0 ? `${attRangeDayCount} Days` : 'Custom Range'
+    }
+    return `${attMonth}/${attYear}`
+  }, [attFilterMode, attStartDate, attEndDate, attRangeDayCount, attMonth, attYear])
+
   const { data: attendanceData, isLoading: loadingAttendance } = useQuery({
-    queryKey: ['team-hub-attendance', selectedEmpId, effectiveLeaderId, attMonth, attYear],
+    queryKey: ['team-hub-attendance', selectedEmpId, effectiveLeaderId, attFilterMode, attMonth, attYear, attStartDate, attEndDate],
     queryFn: async () => {
       const params = new URLSearchParams()
-      params.set('month', attMonth)
-      params.set('year', attYear)
+      if (attFilterMode === 'range' && attStartDate && attEndDate) {
+        params.set('startDate', attStartDate)
+        params.set('endDate', attEndDate)
+      } else {
+        params.set('month', attMonth)
+        params.set('year', attYear)
+      }
       if (selectedEmpId !== 'all') {
         params.set('employeeId', selectedEmpId)
-      } else if (effectiveLeaderId !== 'all' && effectiveLeaderId !== 'unassigned') {
+      } else if (effectiveLeaderId === 'unassigned') {
+        params.set('manager', 'unassigned')
+      } else if (effectiveLeaderId !== 'all') {
         params.set('manager', effectiveLeaderId)
       }
       return api.get(`/attendance?${params.toString()}`).then(r => r.data)
     },
-    enabled: activeTab === 'attendance' || activeTab === 'overview',
+    enabled: !isInvalidDateRange,
   })
-  const attendanceRecords = attendanceData?.records || attendanceData?.attendance || []
+  const attendanceRecords = useMemo(() => {
+    const raw = attendanceData?.records || attendanceData?.attendance || []
+    if (selectedEmpId === 'all') return raw
+    return raw.filter(a => String(a.employee?._id || a.employee) === String(selectedEmpId))
+  }, [attendanceData, selectedEmpId])
 
   // 5. Fetch Work Logs (for selected employee or team)
   const { data: workLogsData, isLoading: loadingWorkLogs } = useQuery({
@@ -276,14 +359,19 @@ export default function TeamHub({ isManagerView = false }) {
       const params = new URLSearchParams()
       if (selectedEmpId !== 'all') {
         params.set('employee', selectedEmpId)
-      } else if (effectiveLeaderId !== 'all' && effectiveLeaderId !== 'unassigned') {
+      } else if (effectiveLeaderId === 'unassigned') {
+        params.set('manager', 'unassigned')
+      } else if (effectiveLeaderId !== 'all') {
         params.set('manager', effectiveLeaderId)
       }
       return api.get(`/work-logs?${params.toString()}`).then(r => r.data)
     },
-    enabled: activeTab === 'worklogs' || activeTab === 'overview',
   })
-  const workLogsList = workLogsData?.logs || []
+  const workLogsList = useMemo(() => {
+    const raw = workLogsData?.logs || []
+    if (selectedEmpId === 'all') return raw
+    return raw.filter(w => String(w.employee?._id || w.employee) === String(selectedEmpId))
+  }, [workLogsData, selectedEmpId])
 
   // 6. Fetch Targets
   const { data: targetsData } = useQuery({
@@ -293,14 +381,19 @@ export default function TeamHub({ isManagerView = false }) {
       params.set('year', attYear)
       if (selectedEmpId !== 'all') {
         params.set('employee', selectedEmpId)
-      } else if (effectiveLeaderId !== 'all' && effectiveLeaderId !== 'unassigned') {
+      } else if (effectiveLeaderId === 'unassigned') {
+        params.set('manager', 'unassigned')
+      } else if (effectiveLeaderId !== 'all') {
         params.set('manager', effectiveLeaderId)
       }
       return api.get(`/targets?${params.toString()}`).then(r => r.data)
     },
-    enabled: activeTab === 'targets' || activeTab === 'overview',
   })
-  const targetsList = targetsData?.targets || []
+  const targetsList = useMemo(() => {
+    const raw = targetsData?.targets || []
+    if (selectedEmpId === 'all') return raw
+    return raw.filter(t => String(t.employee?._id || t.employee) === String(selectedEmpId))
+  }, [targetsData, selectedEmpId])
 
   // Mutations
   const assignLeaderMutation = useMutation({
@@ -329,13 +422,22 @@ export default function TeamHub({ isManagerView = false }) {
 
   const saveTargetMutation = useMutation({
     mutationFn: (payload) => {
-      if (editingTarget?._id) {
-        return api.put(`/targets/${editingTarget._id}`, payload)
+      const targetId = payload._id || editingTarget?._id
+      if (targetId) {
+        const cleanPayload = { ...payload }
+        delete cleanPayload._id
+        if (cleanPayload.employee && typeof cleanPayload.employee === 'object') {
+          cleanPayload.employee = cleanPayload.employee._id
+        }
+        if (cleanPayload.manager && typeof cleanPayload.manager === 'object') {
+          cleanPayload.manager = cleanPayload.manager._id
+        }
+        return api.put(`/targets/${targetId}`, cleanPayload)
       }
       return api.post('/targets', payload)
     },
-    onSuccess: () => {
-      toast.success(editingTarget ? 'Target updated' : 'Target created')
+    onSuccess: (_res, vars) => {
+      toast.success(vars?._id || editingTarget ? 'Target updated' : 'Target created')
       setShowTargetModal(false)
       setEditingTarget(null)
       qc.invalidateQueries({ queryKey: ['targets'] })
@@ -393,7 +495,7 @@ export default function TeamHub({ isManagerView = false }) {
   }
 
   const approveWorkLogMutation = useMutation({
-    mutationFn: ({ id, status }) => api.put(`/work-logs/${id}/approve`, { status }),
+    mutationFn: ({ id, status }) => api.put(`/work-logs/${id}/approve`, { approvalStatus: status }),
     onSuccess: () => {
       toast.success('Work log status updated')
       qc.invalidateQueries({ queryKey: ['team-hub-worklogs'] })
@@ -488,6 +590,7 @@ export default function TeamHub({ isManagerView = false }) {
       toast.error('Title and target value are required')
       return
     }
+    const empManagerId = selectedEmployee?.manager?._id || selectedEmployee?.manager
     const payload = {
       ...targetForm,
       targetValue: Number(targetForm.targetValue),
@@ -497,9 +600,48 @@ export default function TeamHub({ isManagerView = false }) {
       quarter: targetForm.type === 'quarterly' ? Number(targetForm.quarter) : undefined,
       targetLevel: selectedEmpId !== 'all' ? 'employee' : 'team',
       employee: selectedEmpId !== 'all' ? selectedEmpId : undefined,
-      manager: effectiveLeaderId !== 'all' && effectiveLeaderId !== 'unassigned' ? effectiveLeaderId : (user?._id),
+      manager: effectiveLeaderId !== 'all' && effectiveLeaderId !== 'unassigned'
+        ? effectiveLeaderId
+        : (empManagerId || user?._id),
     }
     saveTargetMutation.mutate(payload)
+  }
+
+  const selectedLeaderName = useMemo(() => {
+    if (effectiveLeaderId === 'all') return 'All Teams'
+    if (effectiveLeaderId === 'unassigned') return 'Unassigned Members'
+    const found = leaders.find(l => String(l.leader?._id) === String(effectiveLeaderId))
+    return found?.leader?.name || user?.name || 'Team'
+  }, [effectiveLeaderId, leaders, user])
+
+  const handleExportPdf = async () => {
+    try {
+      setExportingPdf(true)
+      await generateTeamHubPdfReport({
+        settings: siteSettings,
+        selectedEmployee,
+        selectedLeaderName,
+        teamEmployees: leaderTeamEmployees,
+        leavesList,
+        leaveBalances,
+        attendanceRecords,
+        workLogsList,
+        targetsList,
+        attMonth,
+        attYear,
+        attFilterMode,
+        attStartDate,
+        attEndDate,
+        attendancePeriodLabel,
+        attRangeDayCount,
+      })
+      toast.success('PDF report exported with letterhead')
+    } catch (err) {
+      console.error(err)
+      toast.error('Failed to generate PDF report')
+    } finally {
+      setExportingPdf(false)
+    }
   }
 
   return (
@@ -643,7 +785,7 @@ export default function TeamHub({ isManagerView = false }) {
             <FiCheckCircle size={20} />
           </div>
           <div className="min-w-0">
-            <p className="text-xs font-semibold text-slate-400 uppercase">Present ({attMonth}/{attYear})</p>
+            <p className="text-xs font-semibold text-slate-400 uppercase">Present ({attendanceShortLabel})</p>
             <h3 className="text-xl font-bold text-slate-800 mt-0.5">{presentCount}</h3>
             <p className="text-[11px] text-slate-500 truncate">{lateCount} Late · {absentCount} Absent</p>
           </div>
@@ -843,11 +985,7 @@ export default function TeamHub({ isManagerView = false }) {
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-lg font-bold text-white tracking-wide">{selectedEmployee.userId?.name}</h2>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
-                  selectedEmployee.employmentType === 'intern'
-                    ? 'bg-amber-400 text-slate-900 border-amber-300'
-                    : 'bg-blue-400 text-slate-900 border-blue-300'
-                }`}>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full border bg-amber-400 text-slate-900 border-amber-300">
                   {selectedEmployee.employmentType === 'intern'
                     ? (selectedEmployee.internship?.workLocation === 'branch' || !selectedEmployee.internship?.workLocation)
                       ? '🏢 ON-SITE BRANCH INTERN (RAXWO)'
@@ -874,13 +1012,13 @@ export default function TeamHub({ isManagerView = false }) {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 self-start md:self-auto">
-            {selectedEmployee.primaryPhone && (
+          <div className="flex items-center gap-2 self-start md:self-auto flex-wrap">
+            {(selectedEmployee.primaryPhone || selectedEmployee.userId?.phone || selectedEmployee.phone) && (
               <a
-                href={`tel:${selectedEmployee.primaryPhone}`}
+                href={`tel:${selectedEmployee.primaryPhone || selectedEmployee.userId?.phone || selectedEmployee.phone}`}
                 className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-medium flex items-center gap-1.5 transition-colors"
               >
-                <FiPhone size={12} /> {selectedEmployee.primaryPhone}
+                <FiPhone size={12} /> {selectedEmployee.primaryPhone || selectedEmployee.userId?.phone || selectedEmployee.phone}
               </a>
             )}
             {selectedEmployee.userId?.email && (
@@ -913,31 +1051,44 @@ export default function TeamHub({ isManagerView = false }) {
 
       {/* ── Main Tab Navigation ── */}
       <div className="flex items-center gap-2 border-b border-slate-200 overflow-x-auto pb-0.5">
-        {[
-          { key: 'overview', label: 'Overview & Activity', icon: FiActivity },
-          { key: 'details', label: 'Profile & Details', icon: FiUser },
-          { key: 'targets', label: `Targets & Goals (${targetsList.length})`, icon: FiTarget },
-          { key: 'leaves', label: `Leaves (${leavesList.length})`, icon: FiCalendar },
-          { key: 'attendance', label: `Attendance (${attendanceRecords.length})`, icon: FiClock },
-          { key: 'worklogs', label: `Daily Work Logs (${workLogsList.length})`, icon: FiFileText },
-        ].map(t => {
-          const Icon = t.icon
-          const isActive = activeTab === t.key
-          return (
-            <button
-              key={t.key}
-              onClick={() => setActiveTab(t.key)}
-              className={`px-4 py-3 text-xs sm:text-sm font-bold flex items-center gap-2 border-b-2 transition-all shrink-0 ${
-                isActive
-                  ? 'border-secondary text-secondary bg-secondary/5'
-                  : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
-              }`}
-            >
-              <Icon size={15} />
-              <span>{t.label}</span>
-            </button>
-          )
-        })}
+        <div className="flex items-center gap-2 shrink-0">
+          {[
+            { key: 'overview', label: 'Overview & Activity', icon: FiActivity },
+            { key: 'details', label: 'Profile & Details', icon: FiUser },
+            { key: 'targets', label: `Targets & Goals (${targetsList.length})`, icon: FiTarget },
+            { key: 'leaves', label: `Leaves (${leavesList.length})`, icon: FiCalendar },
+            { key: 'attendance', label: `Attendance (${attendanceRecords.length})`, icon: FiClock },
+            { key: 'worklogs', label: `Daily Work Logs (${workLogsList.length})`, icon: FiFileText },
+          ].map(t => {
+            const Icon = t.icon
+            const isActive = activeTab === t.key
+            return (
+              <button
+                key={t.key}
+                onClick={() => setActiveTab(t.key)}
+                className={`px-4 py-3 text-xs sm:text-sm font-bold flex items-center gap-2 border-b-2 transition-all shrink-0 ${
+                  isActive
+                    ? 'border-secondary text-secondary bg-secondary/5'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 hover:bg-slate-50'
+                }`}
+              >
+                <Icon size={15} />
+                <span>{t.label}</span>
+              </button>
+            )
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={handleExportPdf}
+          disabled={exportingPdf}
+          className="ml-auto mb-1 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-2 shadow-sm transition-colors disabled:opacity-60 shrink-0 cursor-pointer"
+          title="Download Full PDF Report with Raxwo Letterhead"
+        >
+          <FiDownload size={14} />
+          <span>{exportingPdf ? 'Generating PDF...' : 'Download PDF Report'}</span>
+        </button>
       </div>
 
       {/* ── TAB 1: OVERVIEW & ACTIVITY ── */}
@@ -1136,11 +1287,11 @@ export default function TeamHub({ isManagerView = false }) {
                   </div>
                   <div>
                     <span className="text-slate-400 block mb-0.5">Primary Phone</span>
-                    <span className="font-medium text-slate-700">{selectedEmployee.primaryPhone || '—'}</span>
+                    <span className="font-medium text-slate-700">{selectedEmployee.primaryPhone || selectedEmployee.userId?.phone || selectedEmployee.phone || '—'}</span>
                   </div>
                   <div>
                     <span className="text-slate-400 block mb-0.5">Secondary Phone</span>
-                    <span className="font-medium text-slate-700">{selectedEmployee.secondaryPhone || '—'}</span>
+                    <span className="font-medium text-slate-700">{selectedEmployee.secondaryPhone || selectedEmployee.mobile || '—'}</span>
                   </div>
                   <div>
                     <span className="text-slate-400 block mb-0.5">NIC / ID Number</span>
@@ -1152,7 +1303,7 @@ export default function TeamHub({ isManagerView = false }) {
                   </div>
                   <div className="col-span-2">
                     <span className="text-slate-400 block mb-0.5">Address</span>
-                    <span className="font-medium text-slate-700">{selectedEmployee.address || selectedEmployee.currentAddress || '—'}</span>
+                    <span className="font-medium text-slate-700">{selectedEmployee.address || selectedEmployee.currentAddress || selectedEmployee.permanentAddress || '—'}</span>
                   </div>
                 </div>
               </div>
@@ -1368,58 +1519,174 @@ export default function TeamHub({ isManagerView = false }) {
       {/* ── TAB 4: ATTENDANCE RECORDS ── */}
       {activeTab === 'attendance' && (
         <div className="space-y-6">
-          {/* Month / Year selector & Summary */}
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div>
-                <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Month</label>
-                <select
-                  value={attMonth}
-                  onChange={(e) => setAttMonth(Number(e.target.value))}
-                  className="form-select !text-xs !py-1.5 w-32"
-                >
-                  {[
-                    'January', 'February', 'March', 'April', 'May', 'June',
-                    'July', 'August', 'September', 'October', 'November', 'December'
-                  ].map((m, idx) => (
-                    <option key={m} value={idx + 1}>{m}</option>
-                  ))}
-                </select>
+          {/* Month / Year or Custom Date Range selector & Summary */}
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+              <div className="flex flex-wrap items-end gap-3">
+                {/* Filter Mode Toggle */}
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Filter By</label>
+                  <div className="flex items-center p-1 bg-slate-100 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => setAttFilterMode('month')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                        attFilterMode === 'month'
+                          ? 'bg-white text-slate-800 shadow-sm'
+                          : 'text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      Month / Year
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAttFilterMode('range')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                        attFilterMode === 'range'
+                          ? 'bg-white text-slate-800 shadow-sm'
+                          : 'text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      Date Range (Days)
+                    </button>
+                  </div>
+                </div>
+
+                {attFilterMode === 'month' ? (
+                  <>
+                    <div>
+                      <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Month</label>
+                      <select
+                        value={attMonth}
+                        onChange={(e) => setAttMonth(Number(e.target.value))}
+                        className="form-select !text-xs !py-1.5 w-32"
+                      >
+                        {MONTH_NAMES.map((m, idx) => (
+                          <option key={m} value={idx + 1}>{m}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Year</label>
+                      <select
+                        value={attYear}
+                        onChange={(e) => setAttYear(Number(e.target.value))}
+                        className="form-select !text-xs !py-1.5 w-24"
+                      >
+                        {[currentYear - 1, currentYear, currentYear + 1].map(y => (
+                          <option key={y} value={y}>{y}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">From Date</label>
+                      <input
+                        type="date"
+                        value={attStartDate}
+                        onChange={(e) => setAttStartDate(e.target.value)}
+                        className="form-input !text-xs !py-1.5 w-36"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">To Date</label>
+                      <input
+                        type="date"
+                        value={attEndDate}
+                        min={attStartDate || undefined}
+                        onChange={(e) => setAttEndDate(e.target.value)}
+                        className="form-input !text-xs !py-1.5 w-36"
+                      />
+                    </div>
+
+                    {attRangeDayCount > 0 && (
+                      <span className="text-xs font-semibold text-secondary bg-secondary/10 border border-secondary/20 px-2.5 py-1.5 rounded-xl mb-0.5">
+                        {attRangeDayCount} day{attRangeDayCount !== 1 ? 's' : ''}
+                      </span>
+                    )}
+                  </>
+                )}
               </div>
 
-              <div>
-                <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Year</label>
-                <select
-                  value={attYear}
-                  onChange={(e) => setAttYear(Number(e.target.value))}
-                  className="form-select !text-xs !py-1.5 w-24"
-                >
-                  {[currentYear - 1, currentYear, currentYear + 1].map(y => (
-                    <option key={y} value={y}>{y}</option>
-                  ))}
-                </select>
+              <div className="flex items-center gap-3 flex-wrap text-xs font-semibold">
+                <span className="text-emerald-600 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200">
+                  Present: {presentCount}
+                </span>
+                <span className="text-amber-600 bg-amber-50 px-3 py-1.5 rounded-xl border border-amber-200">
+                  Late: {lateCount}
+                </span>
+                <span className="text-rose-600 bg-rose-50 px-3 py-1.5 rounded-xl border border-rose-200">
+                  Absent: {absentCount}
+                </span>
               </div>
             </div>
 
-            <div className="flex items-center gap-4 text-xs font-semibold">
-              <span className="text-emerald-600 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200">
-                Present: {presentCount}
-              </span>
-              <span className="text-amber-600 bg-amber-50 px-3 py-1.5 rounded-xl border border-amber-200">
-                Late: {lateCount}
-              </span>
-              <span className="text-rose-600 bg-rose-50 px-3 py-1.5 rounded-xl border border-rose-200">
-                Absent: {absentCount}
-              </span>
-            </div>
+            {attFilterMode === 'range' && (
+              <div className="flex items-center gap-2 flex-wrap pt-2 border-t border-slate-100">
+                <span className="text-[10px] font-bold uppercase text-slate-400 mr-1">Quick Range:</span>
+                {[
+                  { label: 'Today', days: 1 },
+                  { label: 'Last 7 Days', days: 7 },
+                  { label: 'Last 14 Days', days: 14 },
+                  { label: 'Last 30 Days', days: 30 },
+                ].map((preset) => {
+                  const end = new Date()
+                  const start = new Date()
+                  start.setDate(end.getDate() - (preset.days - 1))
+                  const sVal = toDateInputValue(start)
+                  const eVal = toDateInputValue(end)
+                  const isActivePreset = attStartDate === sVal && attEndDate === eVal
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setAttStartDate(sVal)
+                        setAttEndDate(eVal)
+                      }}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                        isActivePreset
+                          ? 'bg-secondary text-white border-secondary'
+                          : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  )
+                })}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const now = new Date()
+                    setAttStartDate(toDateInputValue(new Date(now.getFullYear(), now.getMonth(), 1)))
+                    setAttEndDate(toDateInputValue(now))
+                  }}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-semibold border bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100 transition-colors"
+                >
+                  This Month to Date
+                </button>
+                {isInvalidDateRange && (
+                  <span className="text-[11px] font-semibold text-rose-600 ml-2">
+                    "To Date" must be on or after "From Date".
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Attendance Table */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div className="p-4 border-b border-slate-100 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-slate-800">
-                {selectedEmployee ? `${selectedEmployee.userId?.name}'s Attendance Log` : 'Team Attendance Log'}
-              </h3>
+            <div className="p-4 border-b border-slate-100 flex items-center justify-between flex-wrap gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-800">
+                  {selectedEmployee ? `${selectedEmployee.userId?.name}'s Attendance Log` : 'Team Attendance Log'}
+                </h3>
+                <p className="text-[11px] text-slate-400 mt-0.5">Period: {attendancePeriodLabel}</p>
+              </div>
               <span className="text-xs text-slate-400">{attendanceRecords.length} records</span>
             </div>
 
@@ -1576,7 +1843,7 @@ export default function TeamHub({ isManagerView = false }) {
                       </div>
 
                       <div className="flex items-center gap-2">
-                        {log.approvalStatus !== 'approved' && (
+                        {(log.approvalStatus || log.status) !== 'approved' && (
                           <button
                             onClick={() => approveWorkLogMutation.mutate({ id: log._id, status: 'approved' })}
                             className="px-3 py-1 bg-emerald-600 text-white rounded-lg font-bold hover:bg-emerald-700 text-xs"
