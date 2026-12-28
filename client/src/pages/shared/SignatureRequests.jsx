@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -191,8 +191,9 @@ function DocViewerPreview({ docUrl, title, isManagement, onOpenEditor }) {
 export default function SignatureRequests() {
   const { user } = useAuthStore()
   const userRole = String(user?.role || '').toLowerCase()
-  const STAFF_ROLES = ['admin', 'owner', 'manager', 'developer', 'marketing', 'designer', 'hr', 'director', 'superadmin']
-  const isManagement = STAFF_ROLES.includes(userRole) || userRole !== 'client'
+  // Only these roles can sign, reject and delete (the server allows nothing more). Other staff
+  // submit their own requests and see only those.
+  const isManagement = ['admin', 'owner', 'manager'].includes(userRole)
   const queryClient = useQueryClient()
 
   // Filter States
@@ -214,20 +215,14 @@ export default function SignatureRequests() {
   const [adminPassword, setAdminPassword] = useState('')
   const [loadingDocId, setLoadingDocId] = useState(null)
 
+  // The list has no document files (to keep it fast); load the full request before viewing or signing.
   const handleViewDoc = async (req) => {
     setLoadingDocId(req._id)
     try {
-      if (req.originalDocUrl || req.signedDocUrl) {
-        setViewingDoc(req)
-      }
       const res = await api.get(`/signature-requests/${req._id}`)
-      if (res.data?.request) {
-        setViewingDoc(res.data.request)
-      } else if (!req.originalDocUrl && !req.signedDocUrl) {
-        setViewingDoc(req)
-      }
+      setViewingDoc(res.data?.request || req)
     } catch (e) {
-      if (!viewingDoc) setViewingDoc(req)
+      toast.error(e.response?.data?.message || 'Could not open this document')
     } finally {
       setLoadingDocId(null)
     }
@@ -236,17 +231,15 @@ export default function SignatureRequests() {
   const handleOpenEditor = async (req) => {
     setLoadingDocId(req._id)
     try {
-      if (req.originalDocUrl) {
-        setActiveEditorRequest(req)
-      }
       const res = await api.get(`/signature-requests/${req._id}`)
-      if (res.data?.request) {
-        setActiveEditorRequest(res.data.request)
-      } else if (!req.originalDocUrl) {
-        setActiveEditorRequest(req)
+      const full = res.data?.request
+      if (!full?.originalDocUrl) {
+        toast.error('This request has no document file to sign')
+        return
       }
+      setActiveEditorRequest(full)
     } catch (e) {
-      if (!activeEditorRequest) setActiveEditorRequest(req)
+      toast.error(e.response?.data?.message || 'Could not open the document for signing')
     } finally {
       setLoadingDocId(null)
     }
@@ -1523,6 +1516,8 @@ export default function SignatureRequests() {
                 <div className="flex items-center gap-2">
                   {viewingDoc.status === 'signed' ? (
                     <span className="badge badge-green px-3 py-1 font-bold text-xs"><FiCheckCircle size={13} /> Signed &amp; Sealed</span>
+                  ) : viewingDoc.status === 'rejected' ? (
+                    <span className="badge badge-red px-3 py-1 font-bold text-xs"><FiXCircle size={13} /> Rejected</span>
                   ) : (
                     <span className="badge badge-yellow px-3 py-1 font-bold text-xs"><FiClock size={13} /> Pending Review</span>
                   )}
@@ -1546,7 +1541,13 @@ export default function SignatureRequests() {
 
               <div className="p-4 px-6 border-t border-slate-100 bg-slate-50 flex items-center justify-between shrink-0">
                 <div className="text-xs text-slate-500 font-medium">
-                  {viewingDoc.signedByName ? <span>Signed by: <strong className="text-slate-800">{viewingDoc.signedByName}</strong></span> : <span>Reason: {viewingDoc.reason}</span>}
+                  {viewingDoc.status === 'rejected' ? (
+                    <span>Rejected by <strong className="text-slate-800">{viewingDoc.signedByName || 'admin'}</strong>{viewingDoc.rejectionReason ? <> · Reason: <strong className="text-red-700">{viewingDoc.rejectionReason}</strong></> : null}</span>
+                  ) : viewingDoc.status === 'signed' && viewingDoc.signedByName ? (
+                    <span>Signed by: <strong className="text-slate-800">{viewingDoc.signedByName}</strong>{viewingDoc.signedAt ? ` · ${new Date(viewingDoc.signedAt).toLocaleDateString()}` : ''}</span>
+                  ) : (
+                    <span>Reason: {viewingDoc.reason}</span>
+                  )}
                 </div>
                 <div className="flex items-center gap-3">
                   {isManagement && viewingDoc.status === 'pending' && (

@@ -32,10 +32,15 @@ const bookingSchema = new mongoose.Schema({
     imageUrl: String,
   },
   project: { type: mongoose.Schema.Types.ObjectId, ref: 'Project' },
+  // Admin "unseen" badge: false on new bookings, true once an admin opens Bookings.
+  // No default on purpose: bookings made before this field existed count as seen.
+  seenByAdmin: { type: Boolean },
+  seenAt: Date,
 }, { timestamps: true });
 
 bookingSchema.index({ client: 1 });
 bookingSchema.index({ status: 1, createdAt: -1 });
+bookingSchema.index({ seenByAdmin: 1 });
 
 module.exports = mongoose.model('Booking', bookingSchema);
 

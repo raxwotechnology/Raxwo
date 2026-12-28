@@ -66,10 +66,27 @@ function localFileToDataUri(uploadPath) {
   return absUploadUrl(p);
 }
 
-function buildLetterhead(settings) {
+// Dark-text logo for white paper (the site logo has white text for dark backgrounds).
+let documentLogoDataUri = null;
+function getDocumentLogoDataUri() {
+  if (documentLogoDataUri === null) {
+    try {
+      const file = require('path').join(__dirname, '../assets/raxwo-logo-dark.png');
+      documentLogoDataUri = `data:image/png;base64,${require('fs').readFileSync(file).toString('base64')}`;
+    } catch {
+      documentLogoDataUri = '';
+    }
+  }
+  return documentLogoDataUri;
+}
+
+// stacked: company name on top with the logo directly below it (quotations).
+// logoOverride: use this image instead of the uploaded site logo.
+// Falls back to the inline layout when there is no logo at all.
+function buildLetterhead(settings, { stacked = false, logoOverride = '' } = {}) {
   const name = settings.siteName || 'Company';
   const tagline = settings.letterheadTagline || settings.siteDescription || 'Next Level Tech';
-  const logo = settings.logoUrl ? localFileToDataUri(settings.logoUrl) : '';
+  const logo = logoOverride || (settings.logoUrl ? localFileToDataUri(settings.logoUrl) : '');
   const logoHtml = logo
     ? `<img src="${logo.replace(/"/g, '')}" alt="" style="max-height:64px;object-fit:contain"/>`
     : `<span style="font-weight:800;font-size:22px;color:#1e3a8a">${esc((name || 'C').charAt(0))}</span>`;
@@ -93,6 +110,17 @@ function buildLetterhead(settings) {
       </tbody>
     </table>
   ` : '';
+
+  if (stacked && logo) {
+    return `
+    <header style="display:flex;align-items:flex-start;justify-content:space-between;padding-bottom:18px;border-bottom:3px solid #0ea5e9;margin-bottom:24px">
+      <div style="display:flex;flex-direction:column;align-items:center;gap:6px;">
+        <h1 style="margin:0;font-size:24px;font-weight:900;color:#0f172a;letter-spacing:-0.02em;line-height:1.2;word-break:break-word">${esc(name)}</h1>
+        <div style="flex-shrink:0">${logoHtml}</div>
+      </div>
+      <div style="text-align:right;flex-shrink:0;padding-top:4px;">${contactHtml}</div>
+    </header>`;
+  }
 
   return `
     <header style="display:flex;align-items:flex-start;justify-content:space-between;padding-bottom:18px;border-bottom:3px solid #0ea5e9;margin-bottom:24px">
@@ -224,6 +252,8 @@ async function getSettings() {
   return s || {};
 }
 
+const SIGNATORY_ROLE_LABELS = { director: 'Director', admin: 'Admin', manager: 'Manager', hr: 'HR' };
+
 async function buildQuotationDocumentHtml(quotation, { bankLabel } = {}) {
   const settings = await getSettings();
   const q = quotation;
@@ -237,6 +267,9 @@ async function buildQuotationDocumentHtml(quotation, { bankLabel } = {}) {
   const roleProfile = settings.signatures?.[q.directorRole] || null;
   const directorName = q.directorName || roleProfile?.label || settings.quotationDirectorName || '';
   const sealUrl = q.directorSealUrl || roleProfile?.url || settings.sealUrl;
+  const signatoryRole = q.directorRole || settings.quotationDirectorRole || '';
+  const roleLabel = SIGNATORY_ROLE_LABELS[signatoryRole]
+    || (signatoryRole ? signatoryRole.charAt(0).toUpperCase() + signatoryRole.slice(1) : 'Authorized Signatory');
   const prepared = q.preparedBy || q.generatedBy?.name || '';
   const showSeal = q.showSeal !== false;
 
@@ -247,7 +280,7 @@ async function buildQuotationDocumentHtml(quotation, { bankLabel } = {}) {
     : '';
 
   const body = `
-    ${buildLetterhead(settings)}
+    ${buildLetterhead(settings, { stacked: true, logoOverride: getDocumentLogoDataUri() })}
     <div style="font-family:'Segoe UI',system-ui,sans-serif;color:#0f172a;font-size:10.5pt;line-height:1.55;padding:24px 28px;border:1px solid #cbd5e1;border-radius:4px">
       <!-- Title + Valid Until -->
       <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:20px;page-break-inside:avoid">
@@ -256,7 +289,9 @@ async function buildQuotationDocumentHtml(quotation, { bankLabel } = {}) {
           ${q.title ? `<p style="margin:0;color:#475569;font-weight:500;font-size:10.5pt">${esc(q.title)}</p>` : ''}
         </div>
         <div style="text-align:right;font-size:10pt;color:#475569">
-          ${q.validUntil ? `<p style="margin:0"><span style="color:#94a3b8;text-transform:uppercase;font-size:8.5pt;font-weight:700;display:block;margin-bottom:2px">Valid until</span>${new Date(q.validUntil).toLocaleDateString('en-LK', { year: 'numeric', month: 'short', day: 'numeric' })}</p>` : ''}
+          <p style="margin:0 0 8px"><span style="color:#94a3b8;text-transform:uppercase;font-size:8.5pt;font-weight:700;display:block;margin-bottom:2px">Date</span><span style="color:#0f172a;font-weight:500">${new Date(q.quotationDate || q.createdAt || Date.now()).toLocaleDateString('en-LK', { year: 'numeric', month: 'long', day: 'numeric' })}</span></p>
+          ${(showRefOnDocument && q.quotationNo) ? `<p style="margin:0 0 8px"><span style="color:#94a3b8;text-transform:uppercase;font-size:8.5pt;font-weight:700;display:block;margin-bottom:2px">Ref</span><span style="color:#0f172a;font-weight:500">${esc(q.quotationNo)}</span></p>` : ''}
+          ${q.validUntil ? `<p style="margin:0"><span style="color:#94a3b8;text-transform:uppercase;font-size:8.5pt;font-weight:700;display:block;margin-bottom:2px">Valid until</span><span style="color:#0f172a;font-weight:500">${new Date(q.validUntil).toLocaleDateString('en-LK', { year: 'numeric', month: 'long', day: 'numeric' })}</span></p>` : ''}
         </div>
       </div>
       <!-- Client + Prepared by info cards -->
@@ -286,12 +321,10 @@ async function buildQuotationDocumentHtml(quotation, { bankLabel } = {}) {
       <!-- Director seal -->
       ${showSeal && (directorName || sealUrl) ? `
         <div style="margin-top:20px;text-align:right;page-break-inside:avoid">
-          ${directorName ? `<p style="font-weight:700;margin:0 0 8px;font-size:11pt;color:#0f172a">${esc(directorName)}</p>` : ''}
-          ${sealUrl ? `<img src="${localFileToDataUri(sealUrl).replace(/"/g, '')}" style="max-height:90px;object-fit:contain"/>` : ''}
-          <p style="margin:8px 0 0;font-size:9pt;color:#64748b">Authorized Signatory</p>
+          ${sealUrl ? `<img src="${localFileToDataUri(sealUrl).replace(/"/g, '')}" style="max-height:90px;object-fit:contain;display:inline-block"/>` : ''}
+          ${directorName ? `<p style="font-weight:700;margin:10px 0 0;font-size:11pt;color:#0f172a">${esc(directorName)}</p>` : ''}
+          <p style="margin:4px 0 0;font-size:9pt;color:#64748b">${esc(roleLabel)}</p>
         </div>` : ''}
-      <!-- Reference -->
-      ${(showRefOnDocument && q.quotationNo) ? `<p style="text-align:right;font-size:8.5pt;color:#94a3b8;margin-top:14px;letter-spacing:0.04em">Ref: ${esc(q.quotationNo)}</p>` : ''}
       <!-- Terms & Conditions — modern card at the very bottom -->
       ${termsOlHtml ? `
       <div style="margin-top:28px;page-break-inside:avoid">
@@ -360,7 +393,7 @@ async function buildInvoiceDocumentHtml(invoice) {
       : '';
 
   const body = `
-    ${buildLetterhead(settings)}
+    ${buildLetterhead(settings, { stacked: true, logoOverride: getDocumentLogoDataUri() })}
     <div style="font-family:'Segoe UI',system-ui,sans-serif;color:#0f172a;font-size:10.5pt;line-height:1.55;padding:24px 28px;border:1px solid #cbd5e1;border-radius:4px">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:20px;page-break-inside:avoid">
         <div>

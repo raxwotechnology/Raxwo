@@ -111,7 +111,7 @@ const sendLoggedMail = async (options, moduleName = 'system') => {
         status: 'failed',
         error: result.reason || 'SMTP not configured'
       }).catch(() => {});
-      return;
+      return { sent: false, error: result.reason || 'SMTP not configured' };
     }
     await EmailLog.create({
       recipientEmail: options.to,
@@ -120,6 +120,7 @@ const sendLoggedMail = async (options, moduleName = 'system') => {
       status: 'sent'
     }).catch(() => {});
     console.log(`[Email] ✅ Sent successfully to ${options.to}`);
+    return { sent: true };
   } catch (error) {
     console.error(`[Email] ❌ FAILED to send "${options.subject}" to ${options.to}:`, error?.message);
     await EmailLog.create({
@@ -129,6 +130,7 @@ const sendLoggedMail = async (options, moduleName = 'system') => {
       status: 'failed',
       error: error?.message || 'Unknown error'
     }).catch(() => {});
+    return { sent: false, error: error?.message || 'Unknown error' };
   }
 };
 
@@ -459,6 +461,18 @@ exports.sendProjectAssignmentEmail = async (employeeEmail, employeeName, project
 };
 
 exports.sendLoggedMail = sendLoggedMail;
+
+/** General notification email (used by notificationService for anything without its own email). */
+exports.sendNotificationEmail = async ({ to, name, title, message, path, module = 'system' }) => {
+  const { escapeHtml } = require('../utils/safeQuery');
+  const url = `${APP_URL.replace(/\/$/, '')}${path && path.startsWith('/') ? path : '/login'}`;
+  const html = await buildEmailHTML(escapeHtml(title), `
+    <p>Hi <strong>${escapeHtml(name || 'there')}</strong>,</p>
+    <p>${escapeHtml(message).replace(/\n/g, '<br>')}</p>
+    ${btnHtml('Open in Raxwo', url)}
+  `);
+  return sendLoggedMail({ to, subject: title, html, text: `${title}\n\n${message}\n\n${url}` }, module);
+};
 
 /* ─── Batch Operations ───────────────────────────────────────────────────────── */
 exports.sendBatchPayslipEmails = async (payrolls) => {

@@ -101,9 +101,16 @@ exports.getInvoices = async (req, res, next) => {
     const invoices = await Invoice.find(query)
       .select('-signatures.authorizer.data -signatures.seal.data')
       .populate('client', 'name email')
-      .populate('project', 'title')
+      .populate({
+        path: 'project',
+        select: 'title status projectManager assignedEmployees',
+        populate: [
+          { path: 'projectManager', select: 'name' },
+          { path: 'assignedEmployees', select: 'name' },
+        ],
+      })
       .populate('branch', 'name')
-      .populate('quotationRef', 'quotationNo')
+      .populate('quotationRef', 'quotationNo title')
       .populate('bankAccount', 'bankName accountNumber branchName')
       .sort({ createdAt: -1 })
       .lean();
@@ -233,6 +240,7 @@ exports.createInvoice = async (req, res, next) => {
       message: `Invoice ${invoice.invoiceNo} for ${invoice.currency} ${total.toLocaleString()} has been issued. Due: ${dueDate ? new Date(dueDate).toLocaleDateString('en-LK') : 'N/A'}.`,
       type: 'payment',
       link: '/invoices',
+      sms: false, email: false, // invoice email + SMS are sent below
     });
 
     const populatedInv = await Invoice.findById(invoice._id).populate('client');
@@ -426,6 +434,7 @@ exports.recordPayment = async (req, res, next) => {
         : `Payment of LKR ${payAmt.toLocaleString()} recorded. Remaining: LKR ${invoice.remainingBalance.toLocaleString()}.`,
       type: 'payment',
       link: '/invoices',
+      email: false, // payment receipt email is sent below
     });
 
     const populated = await Invoice.findById(invoice._id).populate(POPULATE_INVOICE);
@@ -500,6 +509,7 @@ exports.recordAdvance = async (req, res, next) => {
       message: `Advance payment of LKR ${Number(amount).toLocaleString()} recorded against invoice ${invoice.invoiceNo}.`,
       type: 'payment',
       link: '/invoices',
+      email: false, // payment receipt email is sent below
     });
 
     const populated = await Invoice.findById(invoice._id).populate(POPULATE_INVOICE);
@@ -602,7 +612,7 @@ exports.sendInvoice = async (req, res, next) => {
     const invoice = await Invoice.findById(req.params.id)
       .populate('client', 'name email phone')
       .populate('project', 'title')
-      .populate('quotationRef', 'quotationNo')
+      .populate('quotationRef', 'quotationNo title')
       .populate('bankAccount', 'bankName accountNumber branchName');
     if (!invoice) return res.status(404).json({ success: false, message: 'Invoice not found' });
 
@@ -678,7 +688,7 @@ exports.downloadInvoicePdf = async (req, res, next) => {
     const invoice = await Invoice.findById(req.params.id)
       .populate('client', 'name email phone')
       .populate('project', 'title')
-      .populate('quotationRef', 'quotationNo')
+      .populate('quotationRef', 'quotationNo title')
       .populate('bankAccount', 'bankName accountNumber branchName');
     if (!invoice) return res.status(404).json({ success: false, message: 'Not found' });
 

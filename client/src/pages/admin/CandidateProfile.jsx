@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useParams, useNavigate } from 'react-router-dom'
 import api from '../../lib/api'
+import { mediaUrl } from '../../lib/media'
 import toast from 'react-hot-toast'
 import { FiArrowLeft, FiMail, FiPhone, FiLinkedin, FiCalendar, FiStar, FiDownload } from 'react-icons/fi'
 
@@ -96,7 +97,7 @@ export default function CandidateProfile() {
 
           {/* CV download */}
           {app.cvUrl && (
-            <a href={app.cvUrl} target="_blank" rel="noreferrer" className="btn-outline w-full justify-center">
+            <a href={mediaUrl(app.cvUrl)} target="_blank" rel="noreferrer" className="btn-outline w-full justify-center">
               <FiDownload size={15}/> Download CV
             </a>
           )}

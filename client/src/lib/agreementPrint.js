@@ -253,7 +253,7 @@ export async function downloadAgreementPdf(opts, filenameBase = 'agreement') {
     }, { responseType: 'text' })
     const finalHtml = typeof res.data === 'string' ? res.data : await res.data.text()
     
-    await htmlStringToPdfDownload(finalHtml, filenameBase)
+    return await htmlStringToPdfDownload(finalHtml, filenameBase)
   } catch (err) {
     console.error('Agreement PDF Generation Error:', err)
     throw err

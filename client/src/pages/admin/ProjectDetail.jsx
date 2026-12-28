@@ -17,6 +17,10 @@ const statusColor = { planning:'badge-gray', active:'badge-green', on_hold:'badg
 /** Match other admin modals (Invoices, Agreements); must clear shell header z-[220]. */
 const MODAL_OVERLAY_Z = 999999
 
+const idOf = (v) => (v && typeof v === 'object' ? v._id : v)
+// User id of an allocation's employee (allocations store the Employee; the team stores Users)
+const allocUserId = (a) => idOf(a.employee?.userId) || null
+
 export default function ProjectDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
@@ -30,6 +34,8 @@ export default function ProjectDetail() {
   const [showTeamModal, setShowTeamModal] = useState(false)
   const [teamSearch, setTeamSearch] = useState('')
   const [selectedEmployees, setSelectedEmployees] = useState([])
+  // Commission per member (keyed by Employee _id, same as project.salaryAllocations)
+  const [teamCommissions, setTeamCommissions] = useState({})
   const [editingNote, setEditingNote] = useState(null)
 
   // Separate forms so Note + Link modals never cross-validate (shared useForm = silent submit failures).
@@ -84,8 +90,8 @@ export default function ProjectDetail() {
 
   // Team Member Assignment Mutation
   const updateTeamMut = useMutation({
-    mutationFn: (assignedEmployees) =>
-      api.put(`/projects/${id}`, { assignedEmployees }).then(r => r.data),
+    mutationFn: (payload) =>
+      api.put(`/projects/${id}`, payload).then(r => r.data),
     onSuccess: (json) => {
       patchProjectCache(json)
       qc.invalidateQueries({ queryKey: ['project', id] })
@@ -101,7 +107,11 @@ export default function ProjectDetail() {
   const removeTeamMember = (empId) => {
     const current = (p.assignedEmployees || []).map(u => u._id || u)
     const next = current.filter(x => String(x) !== String(empId))
-    updateTeamMut.mutate(next)
+    // Drop the member's pay allocation too, so payroll matches the team
+    const salaryAllocations = (p.salaryAllocations || [])
+      .filter((a) => String(allocUserId(a)) !== String(empId))
+      .map((a) => ({ employee: idOf(a.employee), employeeName: a.employeeName, amount: a.amount || 0, commission: a.commission || 0 }))
+    updateTeamMut.mutate({ assignedEmployees: next, salaryAllocations })
   }
 
   // Mutations
@@ -201,8 +211,46 @@ export default function ProjectDetail() {
   const openTeamAssignModal = () => {
     const current = (p.assignedEmployees || []).map(u => u._id || u)
     setSelectedEmployees(current)
+    setTeamCommissions(Object.fromEntries(
+      (p.salaryAllocations || []).map((a) => [String(idOf(a.employee)), String(a.commission ?? 0)]),
+    ))
     setTeamSearch('')
     setShowTeamModal(true)
+  }
+
+  // Basic salary like the Projects page: saved allocation amount, else the employee record
+  const prevAllocFor = (emp) => (p?.salaryAllocations || []).find((a) => String(idOf(a.employee)) === String(emp._id))
+  const basicSalaryFor = (emp) => {
+    const prev = prevAllocFor(emp)
+    return Number(prev ? prev.amount : emp.basicSalary) || 0
+  }
+
+  // Same allocation shape as the Projects page; members not in the list keep their saved allocation
+  const buildTeamAllocations = () => selectedEmployees.map((userId) => {
+    const emp = availableEmployees.find((e) => String(e.userId?._id || e.userId) === String(userId))
+    if (!emp) {
+      const prev = (p.salaryAllocations || []).find((a) => String(allocUserId(a)) === String(userId))
+      return prev ? { employee: idOf(prev.employee), employeeName: prev.employeeName, amount: prev.amount || 0, commission: prev.commission || 0 } : null
+    }
+    return {
+      employee: emp._id,
+      employeeName: prevAllocFor(emp)?.employeeName || emp.userId?.name || 'Team Member',
+      amount: basicSalaryFor(emp),
+      commission: Number(teamCommissions[emp._id] || 0),
+    }
+  }).filter(Boolean)
+
+  const saveTeam = () => {
+    if (!canManageNotes) {
+      updateTeamMut.mutate({ assignedEmployees: selectedEmployees })
+      return
+    }
+    const salaryAllocations = buildTeamAllocations()
+    if (salaryAllocations.some((a) => a.commission < 0)) {
+      toast.error('Commission amount cannot be negative')
+      return
+    }
+    updateTeamMut.mutate({ assignedEmployees: selectedEmployees, salaryAllocations })
   }
 
   const toggleSelectEmployee = (empUserId) => {
@@ -767,12 +815,19 @@ export default function ProjectDetail() {
                   const empRole = emp.designation || emp.department || emp.role || 'Staff'
 
                   return (
-                    <label
+                    <div
                       key={emp._id}
-                      onClick={() => toggleSelectEmployee(empUserId)}
-                      className={`flex items-center justify-between p-3 rounded-xl cursor-pointer transition-all ${
+                      className={`p-3 rounded-xl transition-all ${
                         isChecked ? 'bg-indigo-50/70 border border-indigo-200 shadow-xs' : 'hover:bg-slate-50 border border-transparent'
                       }`}
+                    >
+                    <div
+                      role="checkbox"
+                      aria-checked={isChecked}
+                      tabIndex={0}
+                      onClick={() => toggleSelectEmployee(empUserId)}
+                      onKeyDown={(e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); toggleSelectEmployee(empUserId) } }}
+                      className="flex items-center justify-between cursor-pointer"
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         {avatarUrl ? (
@@ -793,7 +848,34 @@ export default function ProjectDetail() {
                       }`}>
                         {isChecked && <FiCheckCircle size={14} />}
                       </div>
-                    </label>
+                    </div>
+                    {isChecked && canManageNotes && (
+                      <div className="mt-2.5 ml-12 grid grid-cols-2 gap-2">
+                        <div>
+                          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 mb-1">Basic salary (LKR)</p>
+                          <input
+                            type="text"
+                            readOnly
+                            className="form-input py-1.5 text-sm bg-slate-50 text-slate-700 cursor-not-allowed"
+                            value={basicSalaryFor(emp).toLocaleString()}
+                            title="Basic salary from employee record (read-only)"
+                          />
+                        </div>
+                        <div>
+                          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 mb-1">Commission (LKR)</p>
+                          <input
+                            type="number"
+                            min={0}
+                            placeholder="0"
+                            className="form-input py-1.5 text-sm"
+                            value={teamCommissions[emp._id] ?? ''}
+                            onChange={(e) => setTeamCommissions((c) => ({ ...c, [emp._id]: e.target.value }))}
+                            aria-label={`Commission for ${empName}`}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    </div>
                   )
                 })}
 
@@ -805,6 +887,24 @@ export default function ProjectDetail() {
               )}
             </div>
 
+            {canManageNotes && selectedEmployees.length > 0 && (() => {
+              const budget = Number(p.budget) || 0
+              const total = buildTeamAllocations().reduce((s, a) => s + Number(a.commission || 0), 0)
+              const remaining = budget - total
+              const cur = p.budgetCurrency || 'LKR'
+              return (
+                <div className="px-4 py-3 border-t bg-purple-50 text-xs space-y-1 shrink-0">
+                  <div className="flex justify-between text-slate-600"><span>Project budget</span><span className="font-semibold">{cur} {budget.toLocaleString()}</span></div>
+                  <div className="flex justify-between text-slate-600"><span>Total commission allocated</span><span className="font-bold text-purple-700">{cur} {total.toLocaleString()}</span></div>
+                  <div className="flex justify-between text-slate-500">
+                    <span>Remaining from budget</span>
+                    <span className={remaining < 0 ? 'text-red-600 font-semibold' : 'text-emerald-600 font-medium'}>{cur} {remaining.toLocaleString()}</span>
+                  </div>
+                  {remaining < 0 && <p className="text-red-600 text-[11px]">Commission total exceeds project budget.</p>}
+                </div>
+              )
+            })()}
+
             <div className="p-4 border-t bg-slate-50 flex items-center justify-between shrink-0">
               <span className="text-xs font-semibold text-slate-600">
                 {selectedEmployees.length} member{selectedEmployees.length > 1 ? 's' : ''} selected
@@ -815,7 +915,7 @@ export default function ProjectDetail() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => updateTeamMut.mutate(selectedEmployees)}
+                  onClick={saveTeam}
                   disabled={updateTeamMut.isPending}
                   className="btn-primary btn-sm bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-5"
                 >

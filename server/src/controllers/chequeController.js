@@ -1,12 +1,37 @@
 const mongoose = require('mongoose');
 const Cheque = require('../models/Cheque');
-const { syncChequeBankLedger, reverseChequeBankLedger, statusNeedsBankLedger, isBouncedStatus } = require('../utils/chequeLedger');
+const PettyCash = require('../models/PettyCash');
+const { syncChequeBankLedger, reverseChequeBankLedger, statusNeedsBankLedger } = require('../utils/chequeLedger');
 
 function normalizeDirection(d) {
   const v = String(d || '').toLowerCase();
   if (v === 'incoming') return 'received';
   if (v === 'outgoing') return 'issued';
   return v;
+}
+
+const MODULE_LABEL = { payroll: 'Payroll', advance: 'Advances', petty_cash: 'Petty Cash' };
+
+/**
+ * Which module owns this cheque's money ('' = the Cheques page itself).
+ * Older records have no managedBy, so recognise them by how those modules created them.
+ */
+function chequeOwner(cheque, pettyCashChequeIds) {
+  if (cheque.managedBy) return cheque.managedBy;
+  const notes = String(cheque.notes || '');
+  if (cheque.source === 'payroll' && /^Salary \d/.test(notes)) return 'payroll';
+  if (cheque.source === 'payroll' && /^Advance:/.test(notes)) return 'advance';
+  if (pettyCashChequeIds && pettyCashChequeIds.has(String(cheque._id))) return 'petty_cash';
+  return '';
+}
+
+async function pettyCashChequeIdSet() {
+  const ids = await PettyCash.distinct('linkedCheque', { linkedCheque: { $ne: null } });
+  return new Set(ids.map(String));
+}
+
+function ownedChequeMessage(owner) {
+  return `This cheque was created from ${MODULE_LABEL[owner] || owner}. Change its amount, bank or status there, so the bank balance and reports stay correct.`;
 }
 
 exports.getCheque = async (req, res, next) => {
@@ -19,6 +44,7 @@ exports.getCheque = async (req, res, next) => {
       .populate('branch', 'name')
       .lean();
     if (!cheque) return res.status(404).json({ success: false, message: 'Cheque not found' });
+    cheque.managedBy = chequeOwner(cheque, await pettyCashChequeIdSet());
     res.json({ success: true, cheque });
   } catch (err) { next(err); }
 };
@@ -49,6 +75,9 @@ exports.listCheques = async (req, res, next) => {
       .populate('branch', 'name')
       .sort({ chequeDate: -1, createdAt: -1 })
       .lean();
+
+    const pettyIds = await pettyCashChequeIdSet();
+    cheques.forEach((c) => { c.managedBy = chequeOwner(c, pettyIds); });
 
     res.json({ success: true, count: cheques.length, cheques });
   } catch (err) { next(err); }
@@ -96,34 +125,61 @@ exports.updateCheque = async (req, res, next) => {
     const cheque = await Cheque.findById(req.params.id);
     if (!cheque) return res.status(404).json({ success: false, message: 'Cheque not found' });
 
-    const prevStatus = cheque.status;
     const updates = { ...req.body };
+    delete updates.ledgerPosted; delete updates.ledgerPostedAt; delete updates.ledgerPostedStatus; delete updates.managedBy;
     if (updates.direction) updates.direction = normalizeDirection(updates.direction);
-    if (updates.bankAccount === '') updates.bankAccount = undefined;
+    if (updates.bankAccount === '') updates.bankAccount = null;
+    if (updates.amount != null && !(Number(updates.amount) > 0)) {
+      return res.status(400).json({ success: false, message: 'Valid amount required' });
+    }
 
     const nextStatus = updates.status != null ? String(updates.status).toLowerCase() : cheque.status;
     const direction = updates.direction || cheque.direction;
-    const bankId = updates.bankAccount || cheque.bankAccount;
+    const nextAmount = updates.amount != null ? Number(updates.amount) : Number(cheque.amount || 0);
+    const bankId = updates.bankAccount !== undefined ? updates.bankAccount : cheque.bankAccount;
 
-    if (statusNeedsBankLedger(nextStatus, direction) && !bankId) {
+    // Did anything that moves money change?
+    const moneyChanged = nextStatus !== cheque.status
+      || direction !== cheque.direction
+      || nextAmount !== Number(cheque.amount || 0)
+      || String(bankId || '') !== String(cheque.bankAccount || '');
+
+    const owner = chequeOwner(cheque, await pettyCashChequeIdSet());
+    if (owner && moneyChanged) {
+      return res.status(400).json({ success: false, message: ownedChequeMessage(owner) });
+    }
+
+    const needsLedger = statusNeedsBankLedger(nextStatus, direction);
+    if (needsLedger && !bankId) {
       return res.status(400).json({
         success: false,
         message: 'Select a bank account before marking this cheque as paid or cleared',
       });
     }
 
+    // 1) Undo the old bank entry (using the OLD amount/bank) when the cheque no longer
+    //    counts (bounced, cancelled, back to pending) or its amount/bank/direction changed.
+    let reversed = false;
+    if (cheque.ledgerPosted && moneyChanged) {
+      const stillSamePosting = needsLedger
+        && direction === cheque.direction
+        && nextAmount === Number(cheque.amount || 0)
+        && String(bankId || '') === String(cheque.bankAccount || '');
+      if (!stillSamePosting) {
+        reversed = (await reverseChequeBankLedger(cheque, { recordedBy: req.user._id })) === 'reversed';
+      }
+    }
+
     Object.assign(cheque, updates);
-    if (updates.bankAccount) cheque.bankAccount = updates.bankAccount;
     await cheque.save();
 
-    let ledgerAction = null;
-    const needsLedger = statusNeedsBankLedger(cheque.status, cheque.direction);
-
-    if (isBouncedStatus(nextStatus) && cheque.ledgerPosted) {
-      ledgerAction = await reverseChequeBankLedger(cheque, { recordedBy: req.user._id });
-    } else if (cheque.bankAccount && needsLedger && !cheque.ledgerPosted) {
-      ledgerAction = await syncChequeBankLedger(cheque, { recordedBy: req.user._id });
+    // 2) Post the new bank entry if the cheque now counts and is not posted.
+    let posted = null;
+    // (never for cheques owned by Payroll/Advances/Petty Cash: that module already moved the money)
+    if (!owner && cheque.bankAccount && needsLedger && !cheque.ledgerPosted) {
+      posted = await syncChequeBankLedger(cheque, { recordedBy: req.user._id });
     }
+    const ledgerAction = reversed && posted ? 'adjusted' : (reversed ? 'reversed' : posted);
 
     const populated = await Cheque.findById(cheque._id)
       .populate('bankAccount', 'bankName accountNumber currentBalance')
@@ -140,8 +196,13 @@ exports.updateCheque = async (req, res, next) => {
 
 exports.deleteCheque = async (req, res, next) => {
   try {
-    const c = await Cheque.findByIdAndDelete(req.params.id);
+    const c = await Cheque.findById(req.params.id);
     if (!c) return res.status(404).json({ success: false, message: 'Cheque not found' });
+    const owner = chequeOwner(c, await pettyCashChequeIdSet());
+    if (owner) return res.status(400).json({ success: false, message: ownedChequeMessage(owner) });
+    // Give the money back to / take it from the bank before the record disappears
+    if (c.ledgerPosted) await reverseChequeBankLedger(c, { recordedBy: req.user._id });
+    await Cheque.findByIdAndDelete(c._id);
     res.json({ success: true, message: 'Deleted' });
   } catch (err) { next(err); }
 };

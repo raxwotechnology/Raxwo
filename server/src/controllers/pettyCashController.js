@@ -73,6 +73,7 @@ exports.createTransaction = async (req, res, next) => {
       const isOut = type === 'out';
       linkedChequeDoc = await Cheque.create({
         direction: isOut ? 'issued' : 'received',
+        managedBy: 'petty_cash',
         source: 'expense',
         status: 'cleared',
         amount: Number(amount),

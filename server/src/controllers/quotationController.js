@@ -155,7 +155,8 @@ exports.createQuotation = async (req, res, next) => {
       generatedBy: req.user._id,
       preparedBy: String(req.body.preparedBy || '').trim() || req.user.name || '',
       notes: String(req.body.notes || '').trim(),
-      terms: String(req.body.terms || '').trim(),
+      // Terms are controlled by admin in Settings (default terms template), not per quotation.
+      terms: String(settings?.quotationTermsTemplate || '').trim(),
       bankBranch: String(req.body.bankBranch || '').trim(),
       directorRole: role,
       directorName: String(req.body.directorName || '').trim() || roleLabel || '',
@@ -183,7 +184,8 @@ exports.createQuotation = async (req, res, next) => {
         title: 'New Quotation',
         message: `A new quotation (${quotation.quotationNo}) has been generated for you.`,
         type: 'financial',
-        link: `/my-account`
+        link: `/my-account`,
+        sms: false, email: false, // quotation email + SMS are sent below
       });
 
       const populatedQ = await Quotation.findById(quotation._id).populate('client');
@@ -215,7 +217,9 @@ exports.updateQuotation = async (req, res, next) => {
     const allowed = ['draft', 'sent', 'accepted', 'confirmed', 'rejected', 'expired', 'converted'];
     const updates = { ...req.body };
     if (updates.notes != null) updates.notes = String(updates.notes || '').trim()
-    if (updates.terms != null) updates.terms = String(updates.terms || '').trim()
+    // Terms are fixed when the quotation is created (from the admin's default template)
+    // and cannot be changed per quotation afterwards.
+    delete updates.terms
     if (updates.bankBranch != null) updates.bankBranch = String(updates.bankBranch || '').trim()
     if (updates.directorRole != null) updates.directorRole = String(updates.directorRole || '').trim()
     if (updates.directorName != null) updates.directorName = String(updates.directorName || '').trim()
@@ -370,6 +374,39 @@ exports.convertToInvoice = async (req, res, next) => {
     await invoice.save();
 
     await Quotation.findByIdAndUpdate(quotation._id, { status: 'converted', convertedToInvoice: invoice._id });
+
+    // ── Project: link to the quotation's project, or create one automatically ──
+    // A failure here must not undo the invoice; the admin can create the project
+    // later from the invoice list.
+    let project = null;
+    let projectWarning = '';
+    try {
+      const { createProjectWithSideEffects, linkInvoiceToProject } = require('../services/projectCreationService');
+      if (quotation.project) {
+        project = await linkInvoiceToProject(quotation.project, invoice._id);
+      }
+      if (!project) {
+        const baseTitle = String(quotation.title || '').trim();
+        const title = baseTitle && baseTitle !== 'Quotation'
+          ? baseTitle
+          : `${quotation.client?.name || 'Client'} – ${quoteNo}`;
+        project = await createProjectWithSideEffects({
+          title,
+          description: `Created automatically from quotation ${quoteNo} (invoice ${invoice.invoiceNo}).`,
+          serviceType: quotation.serviceType || 'Other',
+          client: clientId,
+          branch: quotation.branch,
+          invoice: invoice._id,
+          linkedInvoices: [invoice._id],
+          budget: invTotal,
+          budgetCurrency: quotation.currency || 'LKR',
+        });
+      }
+    } catch (projErr) {
+      console.error('[Quotation] Project auto-create/link failed:', projErr.message);
+      projectWarning = 'Invoice created, but the project could not be created automatically. Use "Create project" in the invoice list.';
+    }
+
     await createAuditLog({
       user: req.user,
       action: 'create',
@@ -386,7 +423,13 @@ exports.convertToInvoice = async (req, res, next) => {
     });
 
     const populated = await Invoice.findById(invoice._id).populate('client', 'name email').populate('quotationRef', 'quotationNo title');
-    res.json({ success: true, invoice: populated, quotation });
+    res.json({
+      success: true,
+      invoice: populated,
+      quotation,
+      project: project ? { _id: project._id, title: project.title } : null,
+      ...(projectWarning ? { projectWarning } : {}),
+    });
   } catch (err) { next(err); }
 };
 

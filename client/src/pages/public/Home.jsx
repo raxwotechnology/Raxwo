@@ -21,7 +21,7 @@ import useAuthStore from '../../store/authStore'
 import api from '../../lib/api'
 import toast from 'react-hot-toast'
 import { mediaUrl } from '../../lib/media'
-import ContactForm from '../../components/public/ContactForm'
+import LetsTalkSection from '../../components/public/LetsTalkSection'
 import SEO from '../../components/common/SEO'
 
 const ICON_MAP = { FiCode, FiSmartphone, FiCloud, FiShield, FiTrendingUp, FiUsers, FiLayers, FiPackage }
@@ -793,17 +793,8 @@ export default function Home() {
         </div>
       </section>
 
-      {/* ── Start Your Business / Let's Talk Section with ContactForm ───────────────── */}
-      <section className="bg-slate-900 section-padding py-20 text-white">
-        <div className="container-max">
-          <div className="max-w-4xl mx-auto">
-            <ContactForm
-              title="Have an Idea or Specification? Let's Talk"
-              subtitle="Raxwo Pvt Ltd delivers custom software, web development, and ERP solutions tailored to help businesses grow locally and globally."
-            />
-          </div>
-        </div>
-      </section>
+      {/* ── Let's Talk (same design as raxwo.lk) ───────────────── */}
+      <LetsTalkSection />
 
 
     </div>

@@ -103,18 +103,9 @@ export default function InvoiceDetail({ invoiceId, onClose }) {
 
   const handlePdfPaymentHistory = async () => {
     try {
-      const { default: jsPDF } = await import('jspdf')
-      const { default: autoTable } = await import('jspdf-autotable')
-      const doc = new jsPDF()
       const { buildCompanyFromSettings } = await import('../../lib/companyBranding')
-      const { drawQuotationStylePdfHeader, drawPdfReportMeta } = await import('../../lib/exportPdfHeader')
+      const { downloadTableReportPdf } = await import('../../lib/reportPdf')
       const company = buildCompanyFromSettings(site)
-      const headerEnd = await drawQuotationStylePdfHeader(doc, company)
-      const y = drawPdfReportMeta(doc, {
-        title: `Payment history — Invoice ${inv.invoiceNo}`,
-        recordCount: (inv.payments || []).length,
-        startY: headerEnd,
-      })
       const rows = (inv.payments || []).map((p) => [
         new Date(p.date).toLocaleDateString('en-LK'),
         p.isAdvance ? 'Advance' : 'Payment',
@@ -122,15 +113,15 @@ export default function InvoiceDetail({ invoiceId, onClose }) {
         p.reference || '—',
         `${cur} ${Number(p.amount || 0).toLocaleString()}`,
       ])
-      autoTable(doc, {
-        startY: y,
-        head: [['Date', 'Type', 'Method', 'Reference', `Amount (${cur})`]],
-        body: rows.length ? rows : [['—', '—', '—', '—', 'No payments']],
-        styles: { fontSize: 9 },
-        headStyles: { fillColor: [11, 31, 58] },
+      const downloaded = await downloadTableReportPdf({
+        company,
+        title: `Payment history — Invoice ${inv.invoiceNo}`,
+        headers: ['Date', 'Type', 'Method', 'Reference', `Amount (${cur})`],
+        rows,
+        filename: `invoice-${inv.invoiceNo}-payment-history`,
+        defaults: { orientation: 'portrait' },
       })
-      doc.save(`invoice-${inv.invoiceNo}-payment-history.pdf`)
-      toast.success('PDF downloaded')
+      if (downloaded) toast.success('PDF downloaded')
     } catch (e) {
       console.error(e)
       toast.error('Could not generate PDF')
@@ -144,8 +135,7 @@ export default function InvoiceDetail({ invoiceId, onClose }) {
       const htmlStr = typeof res.data === 'string' ? res.data : await res.data.text()
       const fname = `Invoice_${invoiceNo}.pdf`
       toast.loading('Generating PDF...', { id: 'pdf-toast' })
-      await htmlStringToPdfDownload(htmlStr, fname)
-      toast.success('PDF downloaded', { id: 'pdf-toast' })
+      if (await htmlStringToPdfDownload(htmlStr, fname)) toast.success('PDF downloaded', { id: 'pdf-toast' })
     } catch (e) {
       console.error(e)
       toast.error('Failed to download PDF', { id: 'pdf-toast' })

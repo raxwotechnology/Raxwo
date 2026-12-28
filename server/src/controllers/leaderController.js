@@ -5,7 +5,7 @@ const { uploadSubdir } = require('../utils/uploadsPath');
 
 const getImageUrl = (req, filename) => {
   if (!filename) return '';
-  if (filename.startsWith('data:')) return filename;
+  if (/^(https?:|data:)/i.test(filename)) return filename; // Cloudinary URL or data: fallback
   return `${req.protocol}://${req.get('host')}/uploads/leaders/${filename}`;
 };
 

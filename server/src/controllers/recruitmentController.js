@@ -2,6 +2,7 @@ const Job = require('../models/Job');
 const Application = require('../models/Application');
 const path = require('path');
 const fs = require('fs');
+const { uploadedFileUrl } = require('../utils/uploadedFileUrl');
 
 // Simple CV text parser (keyword extraction)
 const parseCV = (text) => {
@@ -105,10 +106,11 @@ exports.applyForJob = async (req, res, next) => {
     let experienceYears = 0;
 
     if (req.file) {
-      cvUrl = `/uploads/cvs/${req.file.filename}`;
+      cvUrl = uploadedFileUrl(req.file, 'cvs');
       try {
         const pdfParse = require('pdf-parse');
-        const buffer = fs.readFileSync(req.file.path);
+        // Cloudinary storage keeps the uploaded bytes in req.file.buffer (req.file.path is a URL)
+        const buffer = req.file.buffer || fs.readFileSync(req.file.path);
         const data = await pdfParse(buffer);
         const parsed = parseCV(data.text);
         parsedData = parsed;

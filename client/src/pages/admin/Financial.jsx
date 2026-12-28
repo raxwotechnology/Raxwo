@@ -25,7 +25,8 @@ export default function AdminFinancial() {
   const thisYear = now.getFullYear()
   const thisMonth = String(now.getMonth() + 1).padStart(2, '0')
   const [from, setFrom] = useState(`${thisYear}-${thisMonth}-01`)
-  const [to, setTo] = useState(now.toISOString().split('T')[0])
+  // Local date (toISOString is UTC, which shows yesterday before 05:30 in Sri Lanka)
+  const [to, setTo] = useState(`${thisYear}-${thisMonth}-${String(now.getDate()).padStart(2, '0')}`)
   const [category, setCategory] = useState('')
   const [dataset, setDataset] = useState('financial_overview')
   const [branchFilter, setBranchFilter] = useState('')
@@ -71,15 +72,9 @@ export default function AdminFinancial() {
       if (category) params.set('category', category)
       if (branchFilter) params.set('branch', branchFilter)
       const res = await api.get(`/finance/export?${params.toString()}`, { responseType: 'blob' })
-      const blob = new Blob([res.data], { type: res.headers['content-type'] })
-      const a = document.createElement('a')
-      a.href = URL.createObjectURL(blob)
-      a.download = `${dataset}.${format === 'excel' ? 'xlsx' : 'pdf'}`
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      URL.revokeObjectURL(a.href)
-      toast.success(`Exported ${format.toUpperCase()}`)
+      const { saveExportResponse } = await import('../../lib/pdfGenerator')
+      const saved = await saveExportResponse(res, `${dataset}.${format === 'excel' ? 'xlsx' : 'pdf'}`, { title: 'Financial report' })
+      if (saved) toast.success(`Exported ${format.toUpperCase()}`)
     } catch (e) {
       toast.error(e.response?.data?.message || 'Export failed')
     }

@@ -12,6 +12,23 @@ import { mediaUrl, normalizeUploadPath } from '../../lib/media'
 import UserAvatar from '../../components/ui/UserAvatar'
 
 const ROLES = ['all', 'developer', 'designer', 'marketing', 'manager']
+const ATTACHMENT_ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.png,.jpg,.jpeg,.gif,.webp'
+
+/** Today in the user's own timezone as YYYY-MM-DD (toISOString() gives the UTC date, i.e. yesterday before 5:30 am in Sri Lanka). */
+const localToday = () => {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+/** Only real web links are clickable (blocks javascript: and similar). */
+const safeLink = (url) => {
+  try {
+    const u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(url) ? url : `https://${url}`)
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.href : ''
+  } catch {
+    return ''
+  }
+}
 
 const statusBadge = (s, approval) => {
   if (approval === 'approved') return 'bg-emerald-100 text-emerald-700 border border-emerald-200'
@@ -31,7 +48,7 @@ export default function WorkLogs() {
   const [tasks, setTasks] = useState([{ taskName: '', hours: '', project: '', notes: '' }])
   const [blockers, setBlockers] = useState('')
   const [notes, setNotes] = useState('')
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0])
+  const [date, setDate] = useState(localToday)
   const [branchFilter, setBranchFilter] = useState('')
   const [dateFilter, setDateFilter] = useState('')
   const [roleFilter, setRoleFilter] = useState('all')
@@ -50,6 +67,9 @@ export default function WorkLogs() {
   const [bulkNote, setBulkNote] = useState('')
 
   const isAdmin = ['admin', 'manager'].includes(user?.role)
+
+  // A selection must never include logs hidden by a filter (they would be approved without being seen)
+  useEffect(() => { setSelectedLogs([]) }, [branchFilter, dateFilter, roleFilter, employeeFilter, approvalFilter])
 
   // Ensure employee profile exists before submit (fixes "Employee record not found" on Hostinger)
   useEffect(() => {
@@ -126,7 +146,8 @@ export default function WorkLogs() {
 
   const statusMut = useMutation({
     mutationFn: ({ id, status }) => api.put(`/work-logs/${id}/status`, { status }),
-    onSuccess: () => { toast.success('Status updated'); qc.invalidateQueries({ queryKey: ['work-logs'] }) }
+    onSuccess: (_, v) => { toast.success(v.status === 'flagged' ? 'Work log flagged' : 'Flag removed'); qc.invalidateQueries({ queryKey: ['work-logs'] }) },
+    onError: e => toast.error(e.response?.data?.message || 'Could not update the log')
   })
 
   const approveMut = useMutation({
@@ -156,7 +177,8 @@ export default function WorkLogs() {
     onSuccess: () => {
       toast.success('Comment added'); setCommentText(''); setCommentTarget(null)
       qc.invalidateQueries({ queryKey: ['work-logs'] })
-    }
+    },
+    onError: e => toast.error(e.response?.data?.message || 'Could not add the comment')
   })
 
   const addTask = () => setTasks([...tasks, { taskName: '', hours: '', project: '', notes: '' }])
@@ -240,7 +262,13 @@ export default function WorkLogs() {
                   { header: 'Notes', accessor: 'notes' }
                 ]}
                 title="Work Logs Report"
-                filters={{ Date: dateFilter, Branch: branchFilter, Role: roleFilter, Employee: employeeFilter }}
+                filters={{
+                  Date: dateFilter,
+                  Branch: branches.find(b => b._id === branchFilter)?.name || '',
+                  Role: roleFilter === 'all' ? '' : roleFilter,
+                  Employee: (() => { const e = employeesList.find(x => x._id === employeeFilter); return e ? (e.userId?.name || e.employeeNo) : '' })(),
+                  Approval: approvalFilter === 'all' ? '' : approvalFilter,
+                }}
               />
             </>
           )}
@@ -407,16 +435,31 @@ export default function WorkLogs() {
                     <span className={`px-2.5 py-1 rounded-full text-xs font-semibold capitalize ${statusBadge(log.status, log.approvalStatus)}`}>
                       {log.approvalStatus === 'approved' ? '✅ Approved' : log.approvalStatus === 'rejected' ? '❌ Rejected' : log.status}
                     </span>
-                    {isAdmin && log.approvalStatus === 'pending' && (
+                    {isAdmin && log.status === 'flagged' && (log.approvalStatus || 'pending') === 'pending' && (
+                      <span className="px-2.5 py-1 rounded-full text-xs font-semibold bg-red-50 text-red-600 border border-red-200 inline-flex items-center gap-1"><FiFlag size={11} /> Flagged</span>
+                    )}
+                    {isAdmin && (log.approvalStatus || 'pending') === 'pending' && (
                       <button onClick={() => setApproveTarget(log._id)} className="btn-primary btn-sm text-xs gap-1 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold">
                         <FiCheck size={12} /> Review / Approve
                       </button>
                     )}
-                    {isAdmin && log.status !== 'flagged' && (
-                      <button onClick={() => statusMut.mutate({ id: log._id, status: 'flagged' })}
-                        className="btn-outline btn-sm text-red-500 border-red-200 hover:bg-red-50 text-xs gap-1">
-                        <FiFlag size={12} /> Flag
+                    {isAdmin && log.approvalStatus && log.approvalStatus !== 'pending' && (
+                      <button onClick={() => { setApproveTarget(log._id); setApprovalNote(log.approvalNote || '') }} className="btn-outline btn-sm text-xs gap-1" title="Change the approve / reject decision">
+                        <FiCheck size={12} /> Change decision
                       </button>
+                    )}
+                    {isAdmin && (log.approvalStatus || 'pending') === 'pending' && (
+                      log.status === 'flagged' ? (
+                        <button onClick={() => statusMut.mutate({ id: log._id, status: 'submitted' })} disabled={statusMut.isPending}
+                          className="btn-outline btn-sm text-slate-600 border-slate-200 hover:bg-slate-50 text-xs gap-1">
+                          <FiFlag size={12} /> Unflag
+                        </button>
+                      ) : (
+                        <button onClick={() => statusMut.mutate({ id: log._id, status: 'flagged' })} disabled={statusMut.isPending}
+                          className="btn-outline btn-sm text-red-500 border-red-200 hover:bg-red-50 text-xs gap-1">
+                          <FiFlag size={12} /> Flag
+                        </button>
+                      )
                     )}
                   </div>
                 </div>
@@ -428,9 +471,12 @@ export default function WorkLogs() {
                       {log.tasks.map((t, idx) => (
                         <li key={idx} className="flex items-start gap-2 text-sm text-slate-700">
                           <FiCheck size={14} className="text-emerald-500 mt-0.5 shrink-0" />
-                          <span className="font-medium">{t.taskName}</span>
-                          <span className="text-slate-400">({t.hours}h)</span>
-                          {t.project && <span className="badge badge-gray text-[10px]">{t.project.title}</span>}
+                          <span className="min-w-0">
+                            <span className="font-medium">{t.taskName}</span>
+                            <span className="text-slate-400 ml-1">({t.hours}h)</span>
+                            {t.project?.title && <span className="badge badge-gray text-[10px] ml-1">{t.project.title}</span>}
+                            {t.notes && <span className="block text-xs text-slate-500 mt-0.5">{t.notes}</span>}
+                          </span>
                         </li>
                       ))}
                     </ul>
@@ -440,12 +486,19 @@ export default function WorkLogs() {
                     <div>
                       <p className="text-xs font-bold text-slate-500 uppercase mb-1">Project Links</p>
                       <div className="flex flex-wrap gap-2">
-                        {log.projectLinks.map((l, i) => (
-                          <a key={i} href={l.url} target="_blank" rel="noreferrer"
-                            className="flex items-center gap-1 text-xs text-secondary hover:underline bg-blue-50 px-2 py-1 rounded-lg border border-blue-100">
-                            <FiLink size={10} /> {l.label || l.url}
-                          </a>
-                        ))}
+                        {log.projectLinks.map((l, i) => {
+                          const href = safeLink(l.url)
+                          return href ? (
+                            <a key={i} href={href} target="_blank" rel="noopener noreferrer"
+                              className="flex items-center gap-1 text-xs text-secondary hover:underline bg-blue-50 px-2 py-1 rounded-lg border border-blue-100">
+                              <FiLink size={10} /> {l.label || l.url}
+                            </a>
+                          ) : (
+                            <span key={i} className="flex items-center gap-1 text-xs text-slate-500 bg-slate-50 px-2 py-1 rounded-lg border border-slate-200" title="Not a valid web link">
+                              <FiLink size={10} /> {l.label || l.url}
+                            </span>
+                          )
+                        })}
                       </div>
                     </div>
                   )}
@@ -499,6 +552,13 @@ export default function WorkLogs() {
                     </div>
                   )}
 
+                  {log.notes && (
+                    <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
+                      <p className="text-xs font-bold text-slate-500 mb-1">Additional Notes</p>
+                      <p className="text-sm text-slate-700 whitespace-pre-wrap">{log.notes}</p>
+                    </div>
+                  )}
+
                   {log.approvalNote && (
                     <div className="bg-blue-50 p-3 rounded-xl border border-blue-100">
                       <p className="text-xs font-bold text-blue-700 mb-1">Reviewer Note</p>
@@ -523,8 +583,9 @@ export default function WorkLogs() {
                       {commentTarget === log._id ? (
                         <div className="flex gap-2">
                           <input className="form-input flex-1 py-1.5 text-sm" placeholder="Add a comment..." autoFocus
-                            value={commentText} onChange={e => setCommentText(e.target.value)} />
-                          <button onClick={() => commentMut.mutate({ id: log._id, comment: commentText })} disabled={!commentText} className="btn-primary btn-sm">Send</button>
+                            value={commentText} onChange={e => setCommentText(e.target.value)}
+                            onKeyDown={e => { if (e.key === 'Enter' && commentText.trim() && !commentMut.isPending) commentMut.mutate({ id: log._id, comment: commentText.trim() }) }} />
+                          <button onClick={() => commentMut.mutate({ id: log._id, comment: commentText.trim() })} disabled={!commentText.trim() || commentMut.isPending} className="btn-primary btn-sm">Send</button>
                           <button onClick={() => { setCommentTarget(null); setCommentText('') }} className="btn-ghost btn-sm"><FiX /></button>
                         </div>
                       ) : (
@@ -680,6 +741,16 @@ export default function WorkLogs() {
             <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
               className="bg-white rounded-2xl w-full max-w-md shadow-2xl p-6 space-y-4">
               <h2 className="font-bold text-primary text-lg">Review Work Log</h2>
+              {(() => {
+                const t = rawLogs.find(l => l._id === approveTarget)
+                if (!t) return null
+                return (
+                  <p className="text-sm text-slate-500 -mt-2">
+                    {t.employee?.userId?.name || 'Employee'} · {new Date(t.date).toLocaleDateString()} · {t.totalHours} hrs
+                    {t.approvalStatus && t.approvalStatus !== 'pending' && <span> · currently <span className="font-semibold capitalize">{t.approvalStatus}</span></span>}
+                  </p>
+                )
+              })()}
               <textarea className="form-input w-full" rows="3" placeholder="Optional feedback note..."
                 value={approvalNote} onChange={e => setApprovalNote(e.target.value)} />
               <div className="flex gap-3">
@@ -713,7 +784,7 @@ export default function WorkLogs() {
               <div className="modal-sheet-body flex-1 min-h-0 overflow-y-auto px-5 py-5 space-y-5">
                 <div>
                   <label className="form-label">Date</label>
-                  <input type="date" className="form-input" value={date} onChange={e => setDate(e.target.value)} />
+                  <input type="date" className="form-input" value={date} max={localToday()} onChange={e => setDate(e.target.value)} />
                 </div>
 
                 <div className="space-y-3">
@@ -728,12 +799,13 @@ export default function WorkLogs() {
                       )}
                       <input className="form-input text-sm py-1.5" placeholder="Task description" value={t.taskName} onChange={e => updateTask(idx, 'taskName', e.target.value)} />
                       <div className="flex gap-2">
-                        <input type="number" min="0" step="0.5" className="form-input text-sm py-1.5 w-24" placeholder="Hours" value={t.hours} onChange={e => updateTask(idx, 'hours', e.target.value)} />
+                        <input type="number" min="0" max="24" step="0.5" className="form-input text-sm py-1.5 w-24" placeholder="Hours" value={t.hours} onChange={e => updateTask(idx, 'hours', e.target.value)} />
                         <select className="form-select text-sm py-1.5 flex-1" value={t.project} onChange={e => updateTask(idx, 'project', e.target.value)}>
                           <option value="">No Project</option>
                           {projects.map(p => <option key={p._id} value={p._id}>{p.title}</option>)}
                         </select>
                       </div>
+                      <input className="form-input text-sm py-1.5" placeholder="Task notes (optional)" value={t.notes} onChange={e => updateTask(idx, 'notes', e.target.value)} />
                     </div>
                   ))}
                 </div>
@@ -759,8 +831,14 @@ export default function WorkLogs() {
                     onClick={() => document.getElementById('ss-input').click()}>
                     <FiImage size={24} className="mx-auto text-slate-400 mb-2" />
                     <p className="text-sm text-slate-500">Click to upload screenshots</p>
-                    <input id="ss-input" type="file" multiple accept="image/*" className="hidden"
-                      onChange={e => setScreenshots(Array.from(e.target.files).slice(0, 5))} />
+                    <input id="ss-input" type="file" multiple accept=".png,.jpg,.jpeg,.gif,.webp" className="hidden"
+                      onChange={e => {
+                        const files = Array.from(e.target.files)
+                        if (files.length > 5) toast(`Only the first 5 of ${files.length} screenshots will be uploaded`)
+                        const big = files.find(f => f.size > 10 * 1024 * 1024)
+                        if (big) { toast.error(`${big.name} is larger than 10 MB`); e.target.value = ''; return }
+                        setScreenshots(files.slice(0, 5))
+                      }} />
                   </div>
                   {screenshots.length > 0 && (
                     <p className="text-xs text-slate-500 mt-1">{screenshots.length} file(s) selected</p>
@@ -774,8 +852,14 @@ export default function WorkLogs() {
                     onClick={() => document.getElementById('att-input').click()}>
                     <FiUpload size={20} className="text-slate-400" />
                     <p className="text-sm text-slate-500">Upload files (PDF, DOC, ZIP)</p>
-                    <input id="att-input" type="file" multiple className="hidden"
-                      onChange={e => setAttachments(Array.from(e.target.files).slice(0, 3))} />
+                    <input id="att-input" type="file" multiple accept={ATTACHMENT_ACCEPT} className="hidden"
+                      onChange={e => {
+                        const files = Array.from(e.target.files)
+                        if (files.length > 3) toast(`Only the first 3 of ${files.length} attachments will be uploaded`)
+                        const big = files.find(f => f.size > 10 * 1024 * 1024)
+                        if (big) { toast.error(`${big.name} is larger than 10 MB`); e.target.value = ''; return }
+                        setAttachments(files.slice(0, 3))
+                      }} />
                   </div>
                   {attachments.length > 0 && <p className="text-xs text-slate-500 mt-1">{attachments.length} file(s) selected</p>}
                 </div>

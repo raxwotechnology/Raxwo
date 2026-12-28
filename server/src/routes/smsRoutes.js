@@ -4,6 +4,7 @@ const { protect, authorize } = require('../middleware/auth');
 const SmsLog = require('../models/SmsLog');
 const { sendSms } = require('../services/smsService');
 const SiteSetting = require('../models/SiteSetting');
+const { containsRegex } = require('../utils/safeQuery');
 
 // Get SMS logs
 router.get('/logs', protect, authorize('admin', 'manager'), async (req, res, next) => {
@@ -12,10 +13,11 @@ router.get('/logs', protect, authorize('admin', 'manager'), async (req, res, nex
     const query = {};
     if (status) query.status = status;
     if (module) query.module = module;
-    if (search) {
+    const regex = containsRegex(search);
+    if (regex) {
       query.$or = [
-        { recipientName: { $regex: search, $options: 'i' } },
-        { recipientPhone: { $regex: search, $options: 'i' } },
+        { recipientName: regex },
+        { recipientPhone: regex },
       ];
     }
     
@@ -35,10 +37,13 @@ router.post('/send-custom', protect, authorize('admin', 'manager'), async (req, 
       return res.status(400).json({ success: false, message: 'Message is required' });
     }
 
-    const promises = recipients.map(r => sendSms(r.phone, message, r.name, 'custom'));
-    await Promise.all(promises);
-
-    res.json({ success: true, message: `Custom SMS dispatched to ${recipients.length} recipients` });
+    const results = await Promise.all(recipients.map(r => sendSms(r.phone, message, r.name, 'custom')));
+    const sent = results.filter(Boolean).length;
+    const failed = recipients.length - sent;
+    if (!sent) {
+      return res.status(502).json({ success: false, sent, failed, message: 'No SMS were sent — check SMS Logs for the reason (e.g. no SMS credit or invalid numbers).' });
+    }
+    res.json({ success: true, sent, failed, message: failed ? `Sent ${sent} of ${recipients.length} SMS (${failed} failed — see SMS Logs)` : `SMS sent to ${sent} recipient${sent === 1 ? '' : 's'}` });
   } catch (err) { next(err); }
 });
 
@@ -49,7 +54,10 @@ router.post('/resend/:id', protect, authorize('admin', 'manager'), async (req, r
     if (!log) return res.status(404).json({ success: false, message: 'Log not found' });
     
     const success = await sendSms(log.recipientPhone, log.message, log.recipientName, log.module);
-    res.json({ success: true, message: success ? 'SMS resent successfully' : 'SMS resend failed' });
+    if (!success) {
+      return res.status(502).json({ success: false, message: 'SMS resend failed — see the newest SMS log row for the reason.' });
+    }
+    res.json({ success: true, message: 'SMS resent successfully' });
   } catch (err) { next(err); }
 });
 

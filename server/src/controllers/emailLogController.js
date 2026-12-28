@@ -1,6 +1,7 @@
 const EmailLog = require('../models/EmailLog');
 const { sendLoggedMail } = require('../services/emailService');
 const { verifyConnection, smtpConfigured } = require('../utils/mailer');
+const { containsRegex, escapeHtml } = require('../utils/safeQuery');
 
 exports.getEmailLogs = async (req, res, next) => {
   try {
@@ -8,10 +9,11 @@ exports.getEmailLogs = async (req, res, next) => {
     const query = {};
     if (status) query.status = status;
     if (module) query.module = module;
-    if (search) {
+    const regex = containsRegex(search);
+    if (regex) {
       query.$or = [
-        { recipientEmail: new RegExp(search, 'i') },
-        { subject: new RegExp(search, 'i') }
+        { recipientEmail: regex },
+        { subject: regex }
       ];
     }
     const logs = await EmailLog.find(query).sort({ sentAt: -1 }).limit(200);
@@ -29,28 +31,19 @@ exports.resendEmail = async (req, res, next) => {
     if (!log) {
       return res.status(404).json({ success: false, message: 'Email log not found' });
     }
-    try {
-      await sendLoggedMail({
-        to: log.recipientEmail,
-        subject: log.subject,
-        html: `<p>This is a resent copy of a previous system email.</p><hr/><p><strong>Original subject:</strong> ${log.subject}</p>`,
-        text: `Resent: ${log.subject}`,
-      }, log.module || 'system');
-      // Update the original log to reflect successful resend
-      await EmailLog.findByIdAndUpdate(req.params.id, {
-        status: 'sent',
-        error: undefined,
-        sentAt: new Date(),
-      });
-      res.json({ success: true, message: 'Email resent successfully' });
-    } catch (sendErr) {
-      // Update original log with new error
-      await EmailLog.findByIdAndUpdate(req.params.id, {
-        status: 'failed',
-        error: sendErr.message || 'Resend failed',
-      });
-      return res.status(500).json({ success: false, message: sendErr.message || 'Resend failed' });
+    // sendLoggedMail never throws: it reports { sent, error } and writes its own log row
+    const result = await sendLoggedMail({
+      to: log.recipientEmail,
+      subject: log.subject,
+      html: `<p>This is a resent copy of a previous system email.</p><hr/><p><strong>Original subject:</strong> ${escapeHtml(log.subject)}</p>`,
+      text: `Resent: ${log.subject}`,
+    }, log.module || 'system');
+    if (!result?.sent) {
+      await EmailLog.findByIdAndUpdate(req.params.id, { status: 'failed', error: result?.error || 'Resend failed' });
+      return res.status(502).json({ success: false, message: `Resend failed: ${result?.error || 'unknown error'}` });
     }
+    await EmailLog.findByIdAndUpdate(req.params.id, { status: 'sent', $unset: { error: 1 }, sentAt: new Date() });
+    res.json({ success: true, message: 'Email resent successfully' });
   } catch (err) {
     next(err);
   }
@@ -65,16 +58,25 @@ exports.sendCustomEmail = async (req, res, next) => {
     if (!subject || !message) {
       return res.status(400).json({ success: false, message: 'Subject and message are required' });
     }
-    const promises = emails.map(email =>
+    const valid = [...new Set(emails.map((e) => String(e || '').trim()).filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)))];
+    if (!valid.length) {
+      return res.status(400).json({ success: false, message: 'No valid email addresses' });
+    }
+    const results = await Promise.all(valid.map((email) =>
       sendLoggedMail({
         to: email,
         subject,
         text: message,
-        html: `<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.6;color:#334155;">${message.replace(/\n/g, '<br/>')}</div>`,
+        html: `<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.6;color:#334155;">${escapeHtml(message).replace(/\n/g, '<br/>')}</div>`,
       }, 'custom')
-    );
-    await Promise.all(promises);
-    res.json({ success: true, message: `Custom emails sent to ${emails.length} recipients` });
+    ));
+    const sent = results.filter((r) => r?.sent).length;
+    const failed = valid.length - sent;
+    if (!sent) {
+      const reason = results.find((r) => r?.error)?.error || 'unknown error';
+      return res.status(502).json({ success: false, sent, failed, message: `No emails were sent: ${reason}` });
+    }
+    res.json({ success: true, sent, failed, message: failed ? `Sent ${sent} of ${valid.length} emails (${failed} failed — see Email Logs)` : `Emails sent to ${sent} recipient${sent === 1 ? '' : 's'}` });
   } catch (err) {
     next(err);
   }

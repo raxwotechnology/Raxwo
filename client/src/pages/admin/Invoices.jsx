@@ -21,6 +21,7 @@ import PasswordConfirmModal from '../../components/admin/PasswordConfirmModal'
 import { calcDocumentTotals } from '../../lib/documentTotals'
 import { resolveDocumentTerms } from '../../lib/documentTerms'
 import { INVOICE_STATUS_OPTIONS } from '../../constants/invoiceStatus'
+import { ProjectTeamStatus, AssignProjectTeamModal } from '../../components/admin/InvoiceProjectTeam'
 
 const STATUS_COLORS = { draft: 'badge-gray', unpaid: 'badge-yellow', partial: 'badge-blue', paid: 'badge-green', overdue: 'badge-red', cancelled: 'badge-gray' }
 
@@ -49,6 +50,7 @@ export default function AdminInvoices() {
   const [signatoryEmpId, setSignatoryEmpId] = useState('')
   const [deletePending, setDeletePending] = useState(null)
   const [viewingInv, setViewingInv] = useState(null)
+  const [teamInvoice, setTeamInvoice] = useState(null) // invoice whose project team is being managed
   const [sendTarget, setSendTarget] = useState(null)
   const [sendMethods, setSendMethods] = useState({ email: true, sms: false, link: true, pdf: true })
 
@@ -188,8 +190,7 @@ export default function AdminInvoices() {
       const htmlStr = typeof res.data === 'string' ? res.data : await res.data.text()
       const fname = `${invoiceNo || 'invoice'}.pdf`
       toast.loading('Generating PDF...', { id: 'pdf-toast' })
-      await htmlStringToPdfDownload(htmlStr, fname)
-      toast.success('PDF downloaded', { id: 'pdf-toast' })
+      if (await htmlStringToPdfDownload(htmlStr, fname)) toast.success('PDF downloaded', { id: 'pdf-toast' })
     } catch (err) {
       console.error(err)
       toast.error('PDF download failed', { id: 'pdf-toast' })
@@ -601,6 +602,9 @@ export default function AdminInvoices() {
               <span className="font-bold text-primary text-base">{inv.currency || 'LKR'} {inv.total?.toLocaleString()}</span>
               <span className="text-xs text-slate-400">{inv.dueDate ? `Due: ${new Date(inv.dueDate).toLocaleDateString('en-LK')}` : ''}</span>
             </div>
+            {activeTab !== 'subscriptions' && (
+              <ProjectTeamStatus invoice={inv} compact onManage={() => setTeamInvoice(inv)} />
+            )}
             <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-100">
               <button onClick={() => setViewInvoiceId(inv._id)} className="flex-1 btn-ghost btn-sm justify-center text-xs"><FiEye size={13}/> Details</button>
               <button onClick={() => { setViewingInv(inv); setSendMethods({ email: true, sms: false, link: true, pdf: true }) }} className="flex-1 btn-ghost btn-sm justify-center text-xs"><FiFileText size={13}/> Preview</button>
@@ -616,13 +620,13 @@ export default function AdminInvoices() {
       <div className="hidden sm:block table-container">
         <table className="table">
           <thead><tr>
-            <th>Invoice No</th><th>Client</th><th>Service</th><th>Branch</th><th>Amount</th><th>Due Date</th><th>Status</th><th>Actions</th>
+            <th>Invoice No</th><th>Client</th><th>Service</th><th>Branch</th><th>Amount</th><th>Due Date</th><th>Status</th><th>Project / Team</th><th>Actions</th>
           </tr></thead>
           <tbody>
             {activeIsLoading ? (
-              <tr><td colSpan={7} className="text-center py-12"><div className="w-8 h-8 border-4 border-secondary/30 border-t-secondary rounded-full animate-spin mx-auto"/></td></tr>
+              <tr><td colSpan={9} className="text-center py-12"><div className="w-8 h-8 border-4 border-secondary/30 border-t-secondary rounded-full animate-spin mx-auto"/></td></tr>
             ) : activeInvoices.length === 0 ? (
-              <tr><td colSpan={7} className="text-center py-12 text-gray-400">
+              <tr><td colSpan={9} className="text-center py-12 text-gray-400">
                 <FiCreditCard size={36} className="mx-auto mb-2 opacity-30"/>
                 {activeTab === 'subscriptions'
                   ? 'No subscription invoices yet. Generate them from the Subscriptions page → Payment History → Invoice button.'
@@ -641,6 +645,11 @@ export default function AdminInvoices() {
                 <td className="text-sm text-gray-500">{inv.dueDate ? new Date(inv.dueDate).toLocaleDateString('en-LK') : '—'}</td>
                 <td><span className={`badge uppercase ${STATUS_COLORS[inv.status] || 'badge-gray'}`}>{inv.status}</span></td>
                 <td>
+                  {activeTab === 'subscriptions'
+                    ? <span className="text-sm text-gray-400">—</span>
+                    : <ProjectTeamStatus invoice={inv} onManage={() => setTeamInvoice(inv)} />}
+                </td>
+                <td>
                   <div className="flex gap-1 items-center">
                     <button onClick={() => setViewInvoiceId(inv._id)} className="p-1.5 text-gray-400 hover:text-blue-500 hover:bg-blue-50 rounded-lg" title="Payments & details"><FiEye size={14}/></button>
                     <button onClick={() => { setViewingInv(inv); setSendMethods({ email: true, sms: false, link: true, pdf: true }) }} className="p-1.5 text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-lg" title="Document preview"><FiFileText size={13}/></button>
@@ -654,6 +663,18 @@ export default function AdminInvoices() {
           </tbody>
         </table>
       </div>
+
+      {teamInvoice && (
+        <AssignProjectTeamModal
+          invoice={teamInvoice}
+          onClose={() => setTeamInvoice(null)}
+          onSaved={() => {
+            qc.invalidateQueries({ queryKey: ['admin-invoices'] })
+            qc.invalidateQueries({ queryKey: ['admin-projects'] })
+            qc.invalidateQueries({ queryKey: ['project-detail'] })
+          }}
+        />
+      )}
 
       {showModal && createPortal(
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-0 sm:p-2 lg:p-4 z-[999999]">

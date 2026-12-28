@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useQuery } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
@@ -10,7 +10,7 @@ const ACTION_COLORS = {
   create: 'badge-green', update: 'badge-blue', delete: 'badge-red',
   view: 'badge-gray', login: 'badge-navy', logout: 'badge-gray',
   approve: 'badge-green', reject: 'badge-red', export: 'badge-purple',
-  pay: 'badge-green',
+  pay: 'badge-green', PAYROLL_ROLLBACK: 'badge-yellow',
 }
 const ACTION_ICONS = {
   create: FiUserCheck, update: FiEdit2, delete: FiTrash2,
@@ -20,7 +20,7 @@ const ACTION_ICONS = {
 const MODULES = ['','employees','payroll','pay','loans','leaves','attendance','projects','invoices','clients',
   'subscriptions','recruitment','letters','financial','services','portfolio','rewards',
   'settings','auth','quotations','branches','performance','analytics','exports','advances','cheques','bank']
-const ACTIONS = ['','create','update','delete','view','login','logout','approve','reject','export','pay']
+const ACTIONS = ['','create','update','delete','view','login','logout','approve','reject','export','pay','PAYROLL_ROLLBACK']
 const SEVERITIES = ['','info','warning','critical']
 
 export default function AdminAuditLogs() {
@@ -32,25 +32,42 @@ export default function AdminAuditLogs() {
   const [endDate, setEndDate] = useState('')
   const [page, setPage] = useState(1)
   const [viewLog, setViewLog] = useState(null)
+  // Search runs on the server across all logs (it used to filter only the 50 rows on screen)
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  useEffect(() => {
+    const t = setTimeout(() => { setDebouncedSearch(search.trim()); setPage(1) }, 350)
+    return () => clearTimeout(t)
+  }, [search])
 
   const { data, isLoading } = useQuery({
-    queryKey: ['audit-logs', module, action, severity, startDate, endDate, page],
+    queryKey: ['audit-logs', module, action, severity, startDate, endDate, debouncedSearch, page],
     queryFn: () => {
       const params = new URLSearchParams({ page, limit: 50 })
       if (module) params.set('module', module)
       if (action) params.set('action', action)
       if (severity) params.set('severity', severity)
-      if (startDate) params.set('startDate', startDate)
-      if (endDate) params.set('endDate', endDate)
+      // Send the day boundaries in the viewer's own timezone
+      if (startDate) params.set('startDate', new Date(`${startDate}T00:00:00`).toISOString())
+      if (endDate) params.set('endDate', new Date(`${endDate}T23:59:59.999`).toISOString())
+      if (debouncedSearch) params.set('search', debouncedSearch)
       return api.get(`/audit?${params}`).then(r => r.data)
     },
+    placeholderData: (prev) => prev,
   })
 
-  const logs = (data?.logs || []).filter(l =>
-    !search || l.description?.toLowerCase().includes(search.toLowerCase()) ||
-    l.userName?.toLowerCase().includes(search.toLowerCase()) ||
-    l.entityName?.toLowerCase().includes(search.toLowerCase())
-  )
+  // Module list from what is actually logged (the fixed list missed agreements, cheques, petty cash, etc.)
+  const { data: statsData } = useQuery({
+    queryKey: ['audit-stats-modules'],
+    queryFn: () => api.get('/audit/stats').then(r => r.data),
+    staleTime: 5 * 60 * 1000,
+  })
+  const moduleOptions = useMemo(() => {
+    const set = new Set(MODULES.filter(Boolean))
+    for (const m of statsData?.byModule || []) if (m._id) set.add(m._id)
+    return [...set].sort()
+  }, [statsData])
+
+  const logs = data?.logs || []
 
   const sevColor = { info: 'badge-blue', warning: 'badge-yellow', critical: 'badge-red' }
 
@@ -89,7 +106,7 @@ export default function AdminAuditLogs() {
           </div>
           <select className="form-select py-2 text-sm w-full" value={module} onChange={e => { setModule(e.target.value); setPage(1) }}>
             <option value="">All Modules</option>
-            {MODULES.filter(Boolean).map(m => <option key={m} value={m} className="capitalize">{m}</option>)}
+            {moduleOptions.map(m => <option key={m} value={m} className="capitalize">{m.replace(/[-_]/g, ' ')}</option>)}
           </select>
           <select className="form-select py-2 text-sm w-full" value={action} onChange={e => { setAction(e.target.value); setPage(1) }}>
             <option value="">All Actions</option>
@@ -99,8 +116,8 @@ export default function AdminAuditLogs() {
             <option value="">All Severity</option>
             {SEVERITIES.filter(Boolean).map(s => <option key={s} value={s} className="capitalize">{s}</option>)}
           </select>
-          <input type="date" className="form-input py-2 text-sm w-full" value={startDate} onChange={e => { setStartDate(e.target.value); setPage(1) }} placeholder="From"/>
-          <input type="date" className="form-input py-2 text-sm w-full" value={endDate} onChange={e => { setEndDate(e.target.value); setPage(1) }} placeholder="To"/>
+          <input type="date" className="form-input py-2 text-sm w-full" value={startDate} max={endDate || undefined} onChange={e => { setStartDate(e.target.value); setPage(1) }} title="From date"/>
+          <input type="date" className="form-input py-2 text-sm w-full" value={endDate} min={startDate || undefined} onChange={e => { setEndDate(e.target.value); setPage(1) }} title="To date"/>
         </div>
       </div>
 
@@ -257,7 +274,7 @@ export default function AdminAuditLogs() {
             </div>
             <div className="p-5 overflow-y-auto space-y-3 text-sm">
               <div className="grid grid-cols-2 gap-2">
-                <span className="text-slate-500">Admin</span><span className="font-medium">{viewLog.userName || 'System'}</span>
+                <span className="text-slate-500">User</span><span className="font-medium">{viewLog.userName || 'System'}</span>
                 <span className="text-slate-500">Role</span><span className="capitalize">{viewLog.userRole}</span>
                 <span className="text-slate-500">When</span><span>{new Date(viewLog.createdAt).toLocaleString('en-LK')}</span>
                 <span className="text-slate-500">Module</span><span className="capitalize">{viewLog.module}</span>

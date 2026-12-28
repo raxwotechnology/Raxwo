@@ -1,9 +1,8 @@
 import { motion } from 'framer-motion'
 import { useQuery } from '@tanstack/react-query'
-import { FiMapPin, FiPhone, FiMail } from 'react-icons/fi'
 import api from '../../lib/api'
 import GoogleReviews from '../../components/public/GoogleReviews'
-import ContactForm from '../../components/public/ContactForm'
+import LetsTalkSection from '../../components/public/LetsTalkSection'
 import SEO from '../../components/common/SEO'
 
 export default function Contact() {
@@ -76,47 +75,7 @@ export default function Contact() {
         </div>
       </section>
 
-      <section className="section-padding bg-slate-50/70">
-        <div className="container-max">
-          <div className="grid lg:grid-cols-3 gap-10 items-start">
-            {/* Contact Info */}
-            <div className="space-y-6">
-              <div>
-                <h2 className="text-2xl font-bold text-slate-900 font-heading mb-2">Let's Talk</h2>
-                <p className="text-slate-600 text-sm leading-relaxed">Fill out the form and our team will respond within one business day.</p>
-              </div>
-              {/* Info Items */}
-              {[
-                { icon: FiMapPin, label: 'Company', value: settings.siteName || 'Raxwo Technology (Pvt) Ltd' },
-                { icon: FiPhone, label: 'Phone', value: settings.contactPhone || '+94 11 234 5678' },
-                { icon: FiMail, label: 'Email', value: settings.contactEmail || 'hello@raxwo.com' },
-              ].map((info, i) => (
-                <motion.div 
-                  key={info.label} 
-                  initial={{ opacity: 0, x: -30 }}
-                  whileInView={{ opacity: 1, x: 0 }}
-                  viewport={{ once: true }}
-                  transition={{ delay: i * 0.1, type: 'spring' }}
-                  className="flex gap-4 p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm hover:shadow-md transition-all cursor-default group"
-                >
-                  <div className="w-11 h-11 rounded-xl bg-blue-50 flex items-center justify-center flex-shrink-0 group-hover:bg-blue-100 transition-colors">
-                    <info.icon className="text-blue-600" size={18} />
-                  </div>
-                  <div>
-                    <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-0.5">{info.label}</p>
-                    <p className="text-slate-800 text-sm font-medium whitespace-pre-line">{info.value}</p>
-                  </div>
-                </motion.div>
-              ))}
-            </div>
-
-            {/* Reusable Contact Form Component */}
-            <div className="lg:col-span-2">
-              <ContactForm />
-            </div>
-          </div>
-        </div>
-      </section>
+      <LetsTalkSection id="contact-form" />
 
       {/* Google Reviews Section */}
       <GoogleReviews />

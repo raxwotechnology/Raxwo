@@ -1,10 +1,16 @@
 import { getApiBaseUrl } from './devApi'
 
 /** Normalize any stored upload reference to `/uploads/...` */
+// Older uploads were saved as "/uploads/<folder>/https://res.cloudinary.com/..." (a Cloudinary
+// URL wrongly prefixed with a local folder). Pull the real URL back out of those.
+const EMBEDDED_UPLOAD_URL = /^(?:https?:\/\/[^/]+)?\/?uploads\/[^/]+\/((?:https?:\/\/|data:).+)$/i
+
 export function normalizeUploadPath(url) {
   if (!url) return ''
   const s = String(url).trim()
   if (!s) return ''
+  const embedded = s.match(EMBEDDED_UPLOAD_URL)
+  if (embedded) return embedded[1]
   try {
     if (/^https?:\/\//i.test(s)) {
       const u = new URL(s)

@@ -77,22 +77,15 @@ export default function DeveloperExport() {
   const downloadPdf = async () => {
     setLoadingPdf(true)
     try {
-      const res = await api.get(`/exports/${selected}/pdf`, { responseType: 'blob' })
-      if (res.data?.type === 'application/json') {
-        const text = await res.data.text()
-        const json = JSON.parse(text)
-        throw new Error(json.message || 'PDF generation failed')
-      }
-      const blob = new Blob([res.data], { type: 'application/pdf' })
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `raxwo_${selected}_${now.toISOString().slice(0, 10)}.pdf`
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      URL.revokeObjectURL(url)
-      toast.success('PDF downloaded')
+      // Same report as the server PDF, built in the browser so the page can be adjusted first
+      const res = await api.get(`/exports/${selected}/html`, { responseType: 'text' })
+      const html = typeof res.data === 'string' ? res.data : await res.data.text()
+      const { htmlStringToPdfDownload } = await import('../../lib/pdfGenerator')
+      const saved = await htmlStringToPdfDownload(html, `raxwo_${selected}_${now.toISOString().slice(0, 10)}.pdf`, {
+        title: `${selectedCfg?.label || 'Report'} export`,
+        margin: 6,
+      })
+      if (saved) toast.success('PDF downloaded')
     } catch (err) {
       console.error('[export] PDF failed:', err)
       let msg = apiErrorMessage(err, 'PDF download failed')

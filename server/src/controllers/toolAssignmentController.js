@@ -68,6 +68,7 @@ exports.createAssignment = async (req, res, next) => {
       message: `You have been assigned access to ${toolName}. Check your profile for credentials.`,
       type: 'system',
       link: `/${emp.userId?.role || 'developer'}/profile`,
+      email: false, // tool email is sent below
     }).catch(() => {});
 
     const empUser = await User.findById(userId).select('email name');
@@ -136,6 +137,7 @@ exports.revokeAssignment = async (req, res, next) => {
         message: `Your access to ${assignment.toolName} has been revoked by ${req.user.name}.`,
         type: 'system',
         link: '/developer/profile',
+        email: false, // tool email is sent below
       }).catch(() => {});
 
       const revokeUserId = assignment.employee.userId._id || assignment.employee.userId;

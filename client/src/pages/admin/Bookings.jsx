@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { motion } from 'framer-motion'
@@ -18,6 +18,17 @@ export default function AdminBookings() {
   })
 
   const bookings = data?.bookings || []
+
+  // Opening this page marks new bookings as seen (clears the sidebar number).
+  // The rows keep their "New" tag until the list is reloaded.
+  const markedSeen = useRef(false)
+  useEffect(() => {
+    if (markedSeen.current || !bookings.some((b) => b.seenByAdmin === false)) return
+    markedSeen.current = true
+    api.post('/bookings/mark-seen')
+      .then(() => qc.invalidateQueries({ queryKey: ['bookings-unseen-count'] }))
+      .catch(() => { markedSeen.current = false })
+  }, [bookings, qc])
 
   const updateMut = useMutation({
     mutationFn: ({ id, payload }) => api.put(`/bookings/${id}`, payload).then((r) => r.data),
@@ -85,13 +96,16 @@ export default function AdminBookings() {
             ) : bookings.length === 0 ? (
               <tr><td colSpan={6} className="text-center py-12 text-slate-400">No bookings found</td></tr>
             ) : bookings.map((item) => (
-              <tr key={item._id}>
+              <tr key={item._id} className={item.seenByAdmin === false ? 'bg-red-50/40' : undefined}>
                 <td>
                   <div className="font-medium text-slate-800 flex items-center gap-2">
                     {item.isGuest ? item.guestName : (item.client?.name || item.client?.email || 'Unknown')}
                     <span className={`text-[10px] px-1.5 py-0.5 rounded-md font-bold uppercase tracking-wider ${item.isGuest ? 'bg-orange-100 text-orange-600' : 'bg-blue-100 text-blue-600'}`}>
                       {item.isGuest ? 'Guest' : 'Client'}
                     </span>
+                    {item.seenByAdmin === false && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-md font-bold uppercase tracking-wider bg-red-500 text-white">New</span>
+                    )}
                   </div>
                 </td>
                 <td className="text-slate-600 font-medium">{item.service}</td>

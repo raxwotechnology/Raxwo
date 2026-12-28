@@ -1,5 +1,5 @@
 import { formatMoney } from '../../lib/currencies'
-import { buildDocumentLetterheadHtml, directorSealBlockHtml } from '../../lib/documentPrint'
+import { buildDocumentLetterheadHtml, directorSealBlockHtml, DOCUMENT_LOGO_URL } from '../../lib/documentPrint'
 import { absoluteMediaUrl, mediaUrl } from '../../lib/media'
 import { termsLinesFromDoc } from '../../lib/documentTerms'
 import DocumentTotalsSection from './DocumentTotalsSection'
@@ -56,6 +56,8 @@ export default function InvoicePrintBody({
               __html: buildDocumentLetterheadHtml(siteSettings, {
                 forPrint,
                 showTagline: siteSettings.letterheadTagline || 'Next Level Tech',
+                layout: 'stacked',
+                logoSrc: DOCUMENT_LOGO_URL,
               }),
             }}
           />

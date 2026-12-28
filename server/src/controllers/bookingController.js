@@ -27,7 +27,9 @@ exports.createBooking = async (req, res, next) => {
     const bookingPayload = {
       ...req.body,
       isGuest,
+      seenByAdmin: false,
     };
+    delete bookingPayload.seenAt;
 
     if (!isGuest) {
       bookingPayload.client = req.user._id;
@@ -61,6 +63,25 @@ exports.getBookings = async (req, res, next) => {
       .populate('project', 'title status serviceType')
       .sort({ createdAt: -1 });
     res.json({ success: true, count: bookings.length, bookings });
+  } catch (err) { next(err); }
+};
+
+// Number of bookings no admin has looked at yet (sidebar badge)
+exports.getUnseenBookingCount = async (req, res, next) => {
+  try {
+    const count = await Booking.countDocuments({ seenByAdmin: false });
+    res.json({ success: true, count });
+  } catch (err) { next(err); }
+};
+
+// Called when an admin opens the Bookings page
+exports.markBookingsSeen = async (req, res, next) => {
+  try {
+    const result = await Booking.updateMany(
+      { seenByAdmin: false },
+      { $set: { seenByAdmin: true, seenAt: new Date() } },
+    );
+    res.json({ success: true, marked: result.modifiedCount });
   } catch (err) { next(err); }
 };
 

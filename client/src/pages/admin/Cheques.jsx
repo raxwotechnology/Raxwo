@@ -9,6 +9,10 @@ import { useDeleteWithPassword } from '../../components/admin/DeletePasswordGate
 import ExportBar from '../../components/ui/ExportBar'
 import { CHEQUE_STATUS_OPTIONS, CHEQUE_STATUS_LABEL } from '../../constants/chequeStatuses'
 
+// Cheques created by these modules: their money is changed from that module, not here
+const MANAGED_BY_LABEL = { payroll: 'Payroll', advance: 'Advances', petty_cash: 'Petty Cash' }
+const managedTitle = (c) => `Created from ${MANAGED_BY_LABEL[c.managedBy] || c.managedBy}. Change amount, bank or status there.`
+
 const STATUS_BADGE = {
   pending: 'badge-yellow',
   unpaid: 'badge-yellow',
@@ -137,7 +141,9 @@ export default function AdminCheques() {
   const updateMut = useMutation({
     mutationFn: ({ id, body }) => api.put(`/cheques/${id}`, body).then((r) => r.data),
     onSuccess: (data) => {
-      if (data?.ledgerAction === 'reversed') {
+      if (data?.ledgerAction === 'adjusted') {
+        toast.success('Cheque updated — bank balance corrected')
+      } else if (data?.ledgerAction === 'reversed') {
         toast.success('Cheque updated — bank ledger reversed')
       } else if (data?.bankUpdated) {
         toast.success('Cheque updated — bank balance adjusted')
@@ -173,7 +179,10 @@ export default function AdminCheques() {
     onSuccess: () => {
       toast.success('Removed')
       qc.invalidateQueries({ queryKey: ['cheques'] })
+      qc.invalidateQueries({ queryKey: ['bank-accounts'] })
+      qc.invalidateQueries({ queryKey: ['bank-tx-history-all'] })
     },
+    onError: (e) => toast.error(e.response?.data?.message || 'Delete failed'),
   })
   const { requestDelete: requestDeleteCheque, DeletePasswordModal: chequeDeleteModal } = useDeleteWithPassword(deleteMut, {
     title: 'Delete cheque record',
@@ -388,12 +397,17 @@ export default function AdminCheques() {
                       <p className="text-xs text-slate-500">{c.bankName || '—'} · {fmtDate(c.chequeDate)}</p>
                     </td>
                     <td className="capitalize text-sm">{c.direction}</td>
-                    <td className="capitalize text-sm text-slate-600">{c.source}</td>
+                    <td className="capitalize text-sm text-slate-600">
+                      {c.source}
+                      {c.managedBy ? <span className="block text-[10px] normal-case text-amber-700" title={managedTitle(c)}>From {MANAGED_BY_LABEL[c.managedBy] || c.managedBy}</span> : null}
+                    </td>
                     <td className="font-semibold">LKR {Number(c.amount || 0).toLocaleString()}</td>
                     <td>
                       <select
                         className="form-select py-1 text-xs min-w-[140px]"
                         value={c.bankAccount?._id || c.bankAccount || ''}
+                        disabled={!!c.managedBy}
+                        title={c.managedBy ? managedTitle(c) : undefined}
                         onChange={(e) => handleBankChange(c._id, e.target.value)}
                       >
                         <option value="">— Select bank —</option>
@@ -406,6 +420,8 @@ export default function AdminCheques() {
                       <select
                         className={`form-select py-1 text-xs capitalize ${STATUS_BADGE[c.status] || 'badge-gray'}`}
                         value={c.status}
+                        disabled={!!c.managedBy}
+                        title={c.managedBy ? managedTitle(c) : undefined}
                         onChange={(e) => handleStatusChange(c, e.target.value)}
                       >
                         {CHEQUE_STATUS_OPTIONS.map((o) => (
@@ -429,7 +445,7 @@ export default function AdminCheques() {
                         >
                           <FiEye size={14} />
                         </button>
-                        <button type="button" className="p-1.5 text-slate-400 hover:text-red-500" title="Delete" onClick={() => requestDeleteCheque(c._id)}>
+                        <button type="button" className="p-1.5 text-slate-400 hover:text-red-500 disabled:opacity-30 disabled:cursor-not-allowed" title={c.managedBy ? managedTitle(c) : 'Delete'} disabled={!!c.managedBy} onClick={() => requestDeleteCheque(c._id)}>
                           <FiTrash2 size={14} />
                         </button>
                       </div>
@@ -486,6 +502,8 @@ export default function AdminCheques() {
               <select
                 className="form-select text-xs py-1.5 w-full"
                 value={c.bankAccount?._id || c.bankAccount || ''}
+                disabled={!!c.managedBy}
+                title={c.managedBy ? managedTitle(c) : undefined}
                 onChange={(e) => handleBankChange(c._id, e.target.value)}
               >
                 <option value="">— Select bank —</option>
@@ -500,6 +518,8 @@ export default function AdminCheques() {
               <select
                 className="form-select text-xs py-1.5 flex-1 capitalize"
                 value={c.status}
+                disabled={!!c.managedBy}
+                title={c.managedBy ? managedTitle(c) : undefined}
                 onChange={(e) => handleStatusChange(c, e.target.value)}
               >
                 {CHEQUE_STATUS_OPTIONS.map((o) => (
@@ -518,8 +538,9 @@ export default function AdminCheques() {
                   <FiEye size={14} />
                 </button>
                 <button type="button"
-                  className="p-2 rounded-lg bg-red-50 text-red-500 hover:bg-red-100 transition-colors"
-                  title="Delete"
+                  className="p-2 rounded-lg bg-red-50 text-red-500 hover:bg-red-100 transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+                  title={c.managedBy ? managedTitle(c) : 'Delete'}
+                  disabled={!!c.managedBy}
                   onClick={() => requestDeleteCheque(c._id)}
                 >
                   <FiTrash2 size={14} />

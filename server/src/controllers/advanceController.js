@@ -131,6 +131,7 @@ exports.createAdvance = async (req, res, next) => {
         await Cheque.create({
           direction: 'issued',
           source: 'payroll',
+          managedBy: 'advance',
           status: 'cleared',
           amount: amt,
           currency: 'LKR',

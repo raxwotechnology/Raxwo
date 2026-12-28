@@ -4,6 +4,7 @@ const User = require('../models/User');
 const { createNotification } = require('../services/notificationService');
 const { isLedgerBankMethod, appendBankTransaction } = require('../utils/bankLedger');
 const { mapSubscriptionPaymentMethod, logSubscriptionIncome } = require('../utils/financeSubscriptionIncome');
+const { uploadedFileUrl } = require('../utils/uploadedFileUrl');
 
 // ── helpers ────────────────────────────────────────────
 const SUBSCRIPTION_TYPE_LABELS = {
@@ -556,6 +557,7 @@ exports.recordPayment = async (req, res, next) => {
       message: `Payment of LKR ${Number(amount).toLocaleString()} recorded for "${sub.title}". Remaining: LKR ${Math.max(0, sub.totalBilled - sub.totalPaid).toLocaleString()}.`,
       type: 'subscription',
       link: '/my-subscriptions',
+      sms: false, email: false, // receipt email + SMS are sent below
     });
 
     const populatedSub = await Subscription.findById(sub._id).populate('client', 'name email phone');
@@ -578,7 +580,7 @@ exports.recordPayment = async (req, res, next) => {
       if (!clientPhone && client._id) {
         const ClientProfile = require('../models/ClientProfile');
         const cp = await ClientProfile.findOne({ userId: client._id });
-        clientPhone = cp?.phone || cp?.mobile;
+        clientPhone = cp?.primaryPhone || cp?.secondaryPhone;
       }
 
       if (clientPhone) {
@@ -603,7 +605,7 @@ exports.addAgreement = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'No file uploaded' });
     }
 
-    const fileUrl = `/uploads/agreements/${req.file.filename}`;
+    const fileUrl = uploadedFileUrl(req.file, 'agreements');
     const agreement = {
       title: req.body.title || 'Subscription Agreement',
       type: req.body.type || 'service',

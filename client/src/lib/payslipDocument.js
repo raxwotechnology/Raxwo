@@ -184,7 +184,7 @@ export async function downloadPayslipPdf(payroll, siteSettings, signatoryOpts = 
     const res = await api.post(`/payroll/generate-pdf?html=true`, { html: inlined, filename: fname }, { responseType: 'text' })
     const finalHtml = typeof res.data === 'string' ? res.data : await res.data.text()
     
-    await htmlStringToPdfDownload(finalHtml, fname)
+    return await htmlStringToPdfDownload(finalHtml, fname)
   } catch (err) {
     console.error('Payslip PDF Generation Error:', err)
     throw err

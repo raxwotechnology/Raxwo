@@ -16,7 +16,7 @@ const {
 } = require('../controllers/agreementController');
 
 // Static paths must be registered before `/:id` so "templates" is not parsed as an id.
-router.get('/templates', protect, getAgreementTemplates);
+router.get('/templates', protect, authorize('admin', 'manager'), getAgreementTemplates);
 router.post('/templates', protect, authorize('admin', 'manager'), createAgreementTemplate);
 router.put('/templates/:templateId', protect, authorize('admin', 'manager'), updateAgreementTemplate);
 router.delete('/templates/:templateId', protect, authorize('admin', 'manager'), deleteAgreementTemplate);
