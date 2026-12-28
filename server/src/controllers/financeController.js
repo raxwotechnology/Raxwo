@@ -1,5 +1,4 @@
 const XLSX = require('xlsx');
-const puppeteer = require('puppeteer');
 const FinanceEntry = require('../models/FinanceEntry');
 const Invoice = require('../models/Invoice');
 const Payroll = require('../models/Payroll');

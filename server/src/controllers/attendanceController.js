@@ -320,19 +320,25 @@ exports.getAttendance = async (req, res, next) => {
 
     const empFilter = {
       ...empStatusQuery,
-      ...(manager ? { manager } : {}),
+      ...(manager === 'unassigned'
+        ? { $or: [{ manager: null }, { manager: { $exists: false } }] }
+        : manager
+        ? { manager }
+        : {}),
       ...(branch ? { branch } : {})
     };
 
     if (!isTopMgr) {
       delete empFilter.manager;
+      delete empFilter.$or;
       const scope = await getManagerScope(req.user);
       empFilter._id = { $in: scope.employeeIds };
     }
 
     const activeEmps = await Employee.find(empFilter)
-      .select('_id userId employeeNo branch status manager firstName lastName')
-      .populate('userId', 'name email avatar isActive')
+      .select('_id userId employeeNo branch status manager firstName lastName designation department')
+      .populate('userId', 'name email avatar role isActive')
+      .populate('manager', 'name email avatar role')
       .lean();
 
     // Strictly filter only employees with active user accounts
@@ -393,7 +399,7 @@ exports.getAttendance = async (req, res, next) => {
     const rawRecords = await Attendance.find(query)
       .select('employee date status checkIn checkOut isHalfDay otHours lateDeductionAmount hourlyDeductionAmount breakTimes totalWorkedHours notes markedBy')
       .sort({ date: -1 })
-      .limit(1000)
+      .limit(5000)
       .lean();
 
     // Map populated employee object onto raw records

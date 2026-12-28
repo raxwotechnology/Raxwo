@@ -218,7 +218,15 @@ export default function AdminPayroll() {
 
   const generateAllMut = useMutation({
     mutationFn: () => api.post('/payroll/generate-all', { month, year, branch: branchFilter }),
-    onSuccess: r => { qc.invalidateQueries(['payroll']); toast.success(`Generated ${r.data.generated} payslips`) },
+    onSuccess: r => {
+      qc.invalidateQueries(['payroll'])
+      const skipped = Number(r.data.skippedUnpaid || 0)
+      toast.success(
+        skipped > 0
+          ? `Generated ${r.data.generated} payable payslips (${skipped} non-paid skipped)`
+          : `Generated ${r.data.generated} payslips`
+      )
+    },
     onError: e => toast.error(e.response?.data?.message || 'Failed'),
   })
   const generateOneMut = useMutation({
@@ -363,12 +371,39 @@ export default function AdminPayroll() {
 
   const statusColor = { draft: 'badge-yellow', reviewed: 'badge-purple', approved: 'badge-blue', paid: 'badge-green' }
 
+  const hasPayableAmount = (p) => {
+    if (!p) return false
+    const projSum = Array.isArray(p.projectAllocations)
+      ? p.projectAllocations.reduce((sum, a) => sum + Number(a?.amount || 0), 0)
+      : 0
+    const addSum = Array.isArray(p.otherAdditions)
+      ? p.otherAdditions.reduce((sum, a) => sum + Number(a?.amount || 0), 0)
+      : 0
+    const totalPayable =
+      Number(p.basicSalary || 0) +
+      Number(p.allowances || 0) +
+      Number(p.otPay || 0) +
+      Number(p.overtime || 0) +
+      Number(p.bonus || 0) +
+      Number(p.targetBonus || 0) +
+      Number(p.commissions || 0) +
+      Number(p.projectCommissions || 0) +
+      Number(p.incentives || 0) +
+      Number(p.totalAdditions || 0) +
+      projSum +
+      addSum
+    return totalPayable > 0 || Number(p.grossSalary || 0) > 0 || Number(p.netSalary || 0) > 0
+  }
+
   const filteredPayrolls = useMemo(() => {
     const s = searchTerm.toLowerCase()
-    return payrolls.filter(p => 
-      (p.employee?.userId?.name || '').toLowerCase().includes(s) ||
-      (p.employee?.employeeNo || '').toLowerCase().includes(s)
-    )
+    return payrolls.filter(p => {
+      if (!hasPayableAmount(p)) return false
+      return (
+        (p.employee?.userId?.name || '').toLowerCase().includes(s) ||
+        (p.employee?.employeeNo || '').toLowerCase().includes(s)
+      )
+    })
   }, [payrolls, searchTerm])
 
   const totalNet = filteredPayrolls.reduce((a, b) => a + b.netSalary, 0)
@@ -980,8 +1015,17 @@ export default function AdminPayroll() {
                   </div>
                 </td>
                 <td>LKR {(p.basicSalary||0).toLocaleString()}</td>
-                <td className="text-orange-600">{p.overtime > 0 ? `LKR ${p.overtime.toLocaleString()}` : '—'}</td>
-                <td className="text-purple-600">{p.commissions > 0 ? `LKR ${(p.commissions||0).toLocaleString()}` : '—'}</td>
+                <td className="text-orange-600">{(p.overtime || p.otPay) > 0 ? `LKR ${Number(p.overtime || p.otPay).toLocaleString()}` : '—'}</td>
+                <td className="text-purple-600">
+                  {(p.commissions || p.projectCommissions) > 0 ? (
+                    <div>
+                      <span>LKR {Number(p.commissions || p.projectCommissions).toLocaleString()}</span>
+                      {(p.projectCommissions > 0 || p.projectAllocations?.length > 0) && (
+                        <span className="block text-[10px] text-sky-600 font-semibold">Project Assigned</span>
+                      )}
+                    </div>
+                  ) : '—'}
+                </td>
                 <td className="text-green-600">{p.bonus > 0 ? `LKR ${(p.bonus||0).toLocaleString()}` : '—'}</td>
                 <td className="text-red-600 text-xs font-medium">
                   {(p.loanDeduction||0) > 0 ? `− LKR ${p.loanDeduction.toLocaleString()}` : '—'}

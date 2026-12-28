@@ -11,6 +11,8 @@ import * as XLSX from 'xlsx'
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, RadarChart, Radar, PolarGrid, PolarAngleAxis, PieChart, Pie, Cell, Legend } from 'recharts'
 import { FiZap, FiTrendingUp, FiTrendingDown, FiGlobe, FiInstagram, FiSearch, FiTarget, FiBarChart2, FiCheckCircle, FiXCircle, FiArrowLeft, FiDownload, FiFileText, FiSettings, FiSave, FiUserPlus, FiX, FiRefreshCw } from 'react-icons/fi'
 import { formatMoney, chartMoneyTick } from '../../lib/currencies'
+import ProfitAnalysisSection from '../../components/analytics/ProfitAnalysisSection'
+import AiDomainForecastCard from '../../components/analytics/AiDomainForecastCard'
 import {
   PLATFORM_API_FIELDS,
   loadSocialApiKeys,
@@ -135,6 +137,9 @@ export default function AdminAIAnalyzer() {
 
   const [activeTab, setActiveTab] = useState('business')
   const [lookback, setLookback] = useState(6)
+  const thisYear = new Date().getFullYear()
+  const [profitStartDate, setProfitStartDate] = useState(`${thisYear}-01-01`)
+  const [profitEndDate, setProfitEndDate] = useState(`${thisYear}-12-31`)
   const [websiteUrl, setWebsiteUrl] = useState('')
   const [websiteResult, setWebsiteResult] = useState(null)
   const [analyzing, setAnalyzing] = useState(false)
@@ -463,6 +468,12 @@ export default function AdminAIAnalyzer() {
           </div>
         ) : (
           <div className="space-y-5">
+            <ProfitAnalysisSection
+              startDate={profitStartDate}
+              endDate={profitEndDate}
+              onStartDateChange={setProfitStartDate}
+              onEndDateChange={setProfitEndDate}
+            />
             <div className="grid sm:grid-cols-3 gap-4">
               {[
                 { label: 'Revenue Prediction', val: formatMoney(predictions.revenue?.nextValue || 0), trend: predictions.revenue?.trend || 0, color: 'kpi-blue' },
@@ -647,6 +658,12 @@ export default function AdminAIAnalyzer() {
                   </ul>
                 </div>
               </div>
+              <AiDomainForecastCard
+                domainType="website"
+                title="AI Website Forecast & Next Actions"
+                subtitle="Predict SEO/traffic trajectory and get prioritized website fixes via Gemini Pro"
+                contextData={websiteResult}
+              />
             </motion.div>
           )}
         </div>
@@ -731,6 +748,12 @@ export default function AdminAIAnalyzer() {
                   ))}
                 </ul>
               </div>
+              <AiDomainForecastCard
+                domainType="social"
+                title={`AI ${socialData.platform} Growth Forecast & Action Plan`}
+                subtitle="Predict follower & engagement outcomes and what to post next via Gemini Pro"
+                contextData={{ selectedPlatform: socialPlatform, ...socialData }}
+              />
             </motion.div>
           )}
         </div>
@@ -915,6 +938,12 @@ export default function AdminAIAnalyzer() {
                       ))}
                     </div>
                   </div>
+                  <AiDomainForecastCard
+                    domainType="marketing"
+                    title={`AI Marketing Forecast (${PLATFORM_CONFIG[mktgPlatform]?.label || mktgPlatform})`}
+                    subtitle="Predict campaign reach/ROI and get prioritized marketing actions via Gemini Pro"
+                    contextData={{ platform: mktgPlatform, timeframe: mktgTimeframe, followers: mktgData.followers, engRate: mktgData.engRate, healthScore: mktgData.healthScore, posts: mktgData.posts }}
+                  />
                 </div>
               )}
 
@@ -941,6 +970,12 @@ export default function AdminAIAnalyzer() {
               </div>
             </div>
           </div>
+          <AiDomainForecastCard
+            domainType="suggestions"
+            title="Overall Business & Digital Growth Prediction (Gemini Pro)"
+            subtitle="Predict what will happen across your business & digital channels and what to do next"
+            contextData={{ businessPredictions: predictions, historicalSummary: historical, socialSuggestions: suggestionsData }}
+          />
           {suggestionsLoading && (
             <div className="card card-body text-center py-16">
               <div className="w-14 h-14 border-4 border-purple-200 border-t-purple-600 rounded-full animate-spin mx-auto mb-4"/>
