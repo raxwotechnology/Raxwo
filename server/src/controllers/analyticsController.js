@@ -19,6 +19,9 @@ const SignatureRequest = require('../models/SignatureRequest');
 const { createNotification } = require('../services/notificationService');
 const { isTopManagerOrAdmin } = require('../utils/userPermissions');
 const { getManagerScope } = require('../utils/managerScope');
+const { getGeminiConfig, testGeminiApiKey, analyzeProfitWithGemini, analyzeDomainWithGemini, maskKey } = require('../services/geminiService');
+const SiteSetting = require('../models/SiteSetting');
+const mongoose = require('mongoose');
 const axios = require('axios');
 
 const dateRange = (start, end) => ({
@@ -1036,6 +1039,616 @@ exports.getManagerDashboard = async (req, res, next) => {
       },
     });
   } catch (err) {
+    next(err);
+  }
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PROFIT ANALYSIS (Past 3 Months + Current Month + Next 3 Months Forecast)
+// & Custom Date Range Breakdown + Gemini Pro AI Analysis
+// ─────────────────────────────────────────────────────────────────────────────
+
+function parseDateSafe(str, fallback, endOfDay = false) {
+  if (!str) return fallback;
+  const parts = String(str).split('-').map(Number);
+  if (parts.length === 3 && parts[0] && parts[1] && parts[2]) {
+    return endOfDay
+      ? new Date(parts[0], parts[1] - 1, parts[2], 23, 59, 59, 999)
+      : new Date(parts[0], parts[1] - 1, parts[2], 0, 0, 0, 0);
+  }
+  const d = new Date(str);
+  if (Number.isNaN(d.getTime())) return fallback;
+  if (endOfDay) d.setHours(23, 59, 59, 999);
+  else d.setHours(0, 0, 0, 0);
+  return d;
+}
+
+function monthKey(year, month1) {
+  return `${year}-${String(month1).padStart(2, '0')}`;
+}
+
+function listMonthsBetween(startDate, endDate) {
+  const result = [];
+  const cursor = new Date(startDate.getFullYear(), startDate.getMonth(), 1);
+  const last = new Date(endDate.getFullYear(), endDate.getMonth(), 1);
+  let safety = 0;
+  while (cursor <= last && safety < 60) {
+    result.push({
+      year: cursor.getFullYear(),
+      month: cursor.getMonth() + 1,
+      key: monthKey(cursor.getFullYear(), cursor.getMonth() + 1),
+      label: `${months[cursor.getMonth()]} ${cursor.getFullYear()}`,
+    });
+    cursor.setMonth(cursor.getMonth() + 1);
+    safety += 1;
+  }
+  return result;
+}
+
+function forecastSeriesNextThree(pastThreeMonths, nextThreeLabels, pipeline = {}) {
+  const revVals = pastThreeMonths.map((m) => Number(m.revenue || 0));
+  const expVals = pastThreeMonths.map((m) => Number(m.expenses || 0));
+  const hasHistory = revVals.some((v) => v > 0) || expVals.some((v) => v > 0);
+
+  // Weighted moving average (oldest=1, mid=2, newest=3)
+  const weightedAvg = (vals) => {
+    const weights = vals.map((_, i) => i + 1);
+    const wSum = weights.reduce((a, b) => a + b, 0);
+    return wSum ? vals.reduce((s, v, i) => s + v * weights[i], 0) / wSum : 0;
+  };
+
+  // Linear slope per month over the 3-month window
+  const slope = (vals) => {
+    if (vals.length < 2) return 0;
+    const rawSlope = (vals[vals.length - 1] - vals[0]) / (vals.length - 1);
+    // Dampen extreme spikes to keep projections realistic
+    const base = Math.max(weightedAvg(vals), 1);
+    const maxStep = base * 0.25;
+    return Math.max(-maxStep, Math.min(maxStep, rawSlope * 0.55));
+  };
+
+  const baseRev = weightedAvg(revVals);
+  const baseExp = weightedAvg(expVals);
+  const revSlope = slope(revVals);
+  const expSlope = slope(expVals);
+
+  // Factor in known recurring subscriptions if history is small
+  const subMonthlyBoost = !hasHistory ? Number(pipeline.activeSubscriptionsTotal || 0) : 0;
+
+  return nextThreeLabels.map((m, idx) => {
+    const step = idx + 1;
+    const projectedRevenue = Math.max(0, Math.round(baseRev + revSlope * step + subMonthlyBoost));
+    const projectedExpense = Math.max(0, Math.round(baseExp + expSlope * step));
+    const projectedProfit = projectedRevenue - projectedExpense;
+    const marginPct = projectedRevenue > 0 ? Math.round((projectedProfit / projectedRevenue) * 1000) / 10 : 0;
+    return {
+      ...m,
+      projectedRevenue,
+      projectedExpense,
+      projectedProfit,
+      marginPct,
+      confidence: hasHistory ? (step === 1 ? 'high' : step === 2 ? 'medium' : 'low') : 'low',
+      type: 'forecast',
+    };
+  });
+}
+
+async function computeProfitAnalysisData({ startDateStr, endDateStr, branch }) {
+  const now = new Date();
+  const defaultStart = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
+  const defaultEnd = new Date(now.getFullYear(), 11, 31, 23, 59, 59, 999);
+  const rangeStart = parseDateSafe(startDateStr, defaultStart, false);
+  const rangeEnd = parseDateSafe(endDateStr, defaultEnd, true);
+
+  // Anchor past 3M / selected month / next 3M forecast to the selected end month (or current month if unset)
+  const refAnchor = endDateStr ? rangeEnd : now;
+  const refYear = refAnchor.getFullYear();
+  const refMonth = refAnchor.getMonth() + 1; // 1-12
+
+  // Past 3 full months window before the reference month (e.g. if Nov 2026 -> Aug, Sep, Oct 2026)
+  const pastStart = new Date(refYear, refMonth - 4, 1, 0, 0, 0, 0);
+  const currentMonthEnd = new Date(refYear, refMonth, 0, 23, 59, 59, 999);
+
+  // Combined query window covering both custom range and past 3 + current month
+  const queryStart = rangeStart < pastStart ? rangeStart : pastStart;
+  const queryEnd = rangeEnd > currentMonthEnd ? rangeEnd : currentMonthEnd;
+
+  // Proper ObjectId cast for aggregate $match
+  const hasValidBranch = branch && mongoose.Types.ObjectId.isValid(branch);
+  const branchObjId = hasValidBranch ? new mongoose.Types.ObjectId(branch) : null;
+  const branchMatch = branchObjId ? { branch: branchObjId } : {};
+
+  let payrollEmpMatch = {};
+  if (branchObjId) {
+    const emps = await Employee.find({ branch: branchObjId }).select('_id').lean();
+    payrollEmpMatch = { employee: { $in: emps.map((e) => e._id) } };
+  }
+
+  const [
+    paidInvoices,
+    financeEntries,
+    payrollRows,
+    unpaidInvoicesAgg,
+    activeSubsAgg,
+    activeEmployeesCount,
+  ] = await Promise.all([
+    Invoice.aggregate([
+      {
+        $match: {
+          ...branchMatch,
+          status: 'paid',
+          $or: [
+            { invoiceDate: { $gte: queryStart, $lte: queryEnd } },
+            { invoiceDate: null, createdAt: { $gte: queryStart, $lte: queryEnd } },
+          ],
+        },
+      },
+      {
+        $addFields: {
+          effectiveDate: { $ifNull: ['$invoiceDate', '$createdAt'] },
+        },
+      },
+      {
+        $group: {
+          _id: { year: { $year: '$effectiveDate' }, month: { $month: '$effectiveDate' } },
+          total: { $sum: { $ifNull: ['$total', 0] } },
+          count: { $sum: 1 },
+        },
+      },
+    ]),
+    FinanceEntry.aggregate([
+      {
+        $match: {
+          ...branchMatch,
+          date: { $gte: queryStart, $lte: queryEnd },
+        },
+      },
+      {
+        $group: {
+          _id: {
+            year: { $year: '$date' },
+            month: { $month: '$date' },
+            type: '$type',
+          },
+          total: { $sum: { $ifNull: ['$amount', 0] } },
+          count: { $sum: 1 },
+        },
+      },
+    ]),
+    Payroll.aggregate([
+      {
+        $match: {
+          ...payrollEmpMatch,
+          status: { $in: ['approved', 'paid'] },
+        },
+      },
+      {
+        $group: {
+          _id: { year: '$year', month: '$month' },
+          total: { $sum: { $ifNull: ['$netSalary', 0] } },
+          count: { $sum: 1 },
+        },
+      },
+    ]),
+    Invoice.aggregate([
+      {
+        $match: {
+          ...branchMatch,
+          status: { $in: ['unpaid', 'partial', 'overdue'] },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          total: { $sum: { $ifNull: ['$remainingBalance', 0] } },
+          count: { $sum: 1 },
+        },
+      },
+    ]),
+    Subscription.aggregate([
+      {
+        $match: {
+          ...branchMatch,
+          status: { $in: ['active', 'paid'] },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          total: { $sum: { $ifNull: ['$amount', 0] } },
+          count: { $sum: 1 },
+        },
+      },
+    ]),
+    Employee.countDocuments({
+      ...(branchObjId ? { branch: branchObjId } : {}),
+      status: { $in: ['active', 'internship', 'contract', 'on_leave'] },
+    }),
+  ]);
+
+  // Index monthly buckets
+  const bucketMap = new Map();
+  const ensureBucket = (year, month) => {
+    const k = monthKey(year, month);
+    if (!bucketMap.has(k)) {
+      bucketMap.set(k, {
+        year,
+        month,
+        key: k,
+        label: `${months[month - 1]} ${year}`,
+        invoiceRevenue: 0,
+        invoiceCount: 0,
+        financeIncome: 0,
+        incomeEntryCount: 0,
+        financeExpense: 0,
+        expenseEntryCount: 0,
+        payrollExpense: 0,
+        payrollCount: 0,
+      });
+    }
+    return bucketMap.get(k);
+  };
+
+  paidInvoices.forEach((d) => {
+    const b = ensureBucket(d._id.year, d._id.month);
+    b.invoiceRevenue += Number(d.total || 0);
+    b.invoiceCount += Number(d.count || 0);
+  });
+
+  financeEntries.forEach((d) => {
+    const b = ensureBucket(d._id.year, d._id.month);
+    if (d._id.type === 'income') {
+      b.financeIncome += Number(d.total || 0);
+      b.incomeEntryCount += Number(d.count || 0);
+    } else if (d._id.type === 'expense') {
+      b.financeExpense += Number(d.total || 0);
+      b.expenseEntryCount += Number(d.count || 0);
+    }
+  });
+
+  payrollRows.forEach((d) => {
+    if (!d._id?.year || !d._id?.month) return;
+    const b = ensureBucket(d._id.year, d._id.month);
+    b.payrollExpense += Number(d.total || 0);
+    b.payrollCount += Number(d.count || 0);
+  });
+
+  const finalizeBucket = (year, month, type = 'actual') => {
+    const k = monthKey(year, month);
+    const raw = bucketMap.get(k) || {
+      year,
+      month,
+      key: k,
+      label: `${months[month - 1]} ${year}`,
+      invoiceRevenue: 0,
+      invoiceCount: 0,
+      financeIncome: 0,
+      incomeEntryCount: 0,
+      financeExpense: 0,
+      expenseEntryCount: 0,
+      payrollExpense: 0,
+      payrollCount: 0,
+    };
+    const revenue = Math.round(raw.invoiceRevenue + raw.financeIncome);
+    const expenses = Math.round(raw.financeExpense + raw.payrollExpense);
+    const profit = revenue - expenses;
+    const marginPct = revenue > 0 ? Math.round((profit / revenue) * 1000) / 10 : 0;
+    return {
+      ...raw,
+      revenue,
+      expenses,
+      profit,
+      marginPct,
+      type,
+    };
+  };
+
+  // Past 3 full months
+  const pastThreeMonths = [];
+  for (let i = 3; i >= 1; i -= 1) {
+    const d = new Date(refYear, refMonth - 1 - i, 1);
+    pastThreeMonths.push(finalizeBucket(d.getFullYear(), d.getMonth() + 1, 'actual'));
+  }
+
+  // Current month
+  const currentMonth = finalizeBucket(refYear, refMonth, 'current');
+
+  // Next 3 month labels
+  const nextThreeLabels = [];
+  for (let i = 1; i <= 3; i += 1) {
+    const d = new Date(refYear, refMonth - 1 + i, 1);
+    nextThreeLabels.push({
+      year: d.getFullYear(),
+      month: d.getMonth() + 1,
+      key: monthKey(d.getFullYear(), d.getMonth() + 1),
+      label: `${months[d.getMonth()]} ${d.getFullYear()}`,
+    });
+  }
+
+  const pipeline = {
+    unpaidInvoicesTotal: Math.round(unpaidInvoicesAgg[0]?.total || 0),
+    unpaidInvoicesCount: unpaidInvoicesAgg[0]?.count || 0,
+    activeSubscriptionsTotal: Math.round(activeSubsAgg[0]?.total || 0),
+    activeSubscriptionsCount: activeSubsAgg[0]?.count || 0,
+    activeEmployeesCount,
+  };
+
+  const nextThreeMonthsForecast = forecastSeriesNextThree(pastThreeMonths, nextThreeLabels, pipeline);
+
+  // Selected custom date range summary (exact date-filtered totals + monthly breakdown)
+  const rangeMonthsMeta = listMonthsBetween(rangeStart, rangeEnd);
+  const rangeMonthlyBreakdown = rangeMonthsMeta.map((m) => finalizeBucket(m.year, m.month, 'range'));
+
+  // Exact date-level totals for the selected range
+  const [rangeInvExact, rangeFinExact] = await Promise.all([
+    Invoice.aggregate([
+      {
+        $match: {
+          ...branchMatch,
+          status: 'paid',
+          $or: [
+            { invoiceDate: { $gte: rangeStart, $lte: rangeEnd } },
+            { invoiceDate: null, createdAt: { $gte: rangeStart, $lte: rangeEnd } },
+          ],
+        },
+      },
+      { $group: { _id: null, total: { $sum: { $ifNull: ['$total', 0] } }, count: { $sum: 1 } } },
+    ]),
+    FinanceEntry.aggregate([
+      { $match: { ...branchMatch, date: { $gte: rangeStart, $lte: rangeEnd } } },
+      { $group: { _id: '$type', total: { $sum: { $ifNull: ['$amount', 0] } }, count: { $sum: 1 } } },
+    ]),
+  ]);
+
+  const rInvTotal = Math.round(rangeInvExact[0]?.total || 0);
+  const rInvCount = rangeInvExact[0]?.count || 0;
+  const rFinIncome = Math.round(rangeFinExact.find((x) => x._id === 'income')?.total || 0);
+  const rFinIncCount = rangeFinExact.find((x) => x._id === 'income')?.count || 0;
+  const rFinExpense = Math.round(rangeFinExact.find((x) => x._id === 'expense')?.total || 0);
+  const rFinExpCount = rangeFinExact.find((x) => x._id === 'expense')?.count || 0;
+  const rPayrollTotal = Math.round(rangeMonthlyBreakdown.reduce((s, m) => s + Number(m.payrollExpense || 0), 0));
+  const rPayrollCount = rangeMonthlyBreakdown.reduce((s, m) => s + Number(m.payrollCount || 0), 0);
+  const rRevenue = rInvTotal + rFinIncome;
+  const rExpenses = rFinExpense + rPayrollTotal;
+  const rProfit = rRevenue - rExpenses;
+  const rMarginPct = rRevenue > 0 ? Math.round((rProfit / rRevenue) * 1000) / 10 : 0;
+
+  const pastTotalRevenue = pastThreeMonths.reduce((s, m) => s + m.revenue, 0);
+  const pastTotalExpenses = pastThreeMonths.reduce((s, m) => s + m.expenses, 0);
+  const pastTotalProfit = pastThreeMonths.reduce((s, m) => s + m.profit, 0);
+  const forecastTotalRevenue = nextThreeMonthsForecast.reduce((s, m) => s + m.projectedRevenue, 0);
+  const forecastTotalExpenses = nextThreeMonthsForecast.reduce((s, m) => s + m.projectedExpense, 0);
+  const forecastTotalProfit = nextThreeMonthsForecast.reduce((s, m) => s + m.projectedProfit, 0);
+
+  const growthVsPastPct = pastTotalProfit !== 0
+    ? Math.round(((forecastTotalProfit - pastTotalProfit) / Math.abs(pastTotalProfit)) * 1000) / 10
+    : (forecastTotalProfit > 0 ? 100 : 0);
+
+  const geminiCfg = await getGeminiConfig();
+
+  return {
+    referenceMonth: `${months[refMonth - 1]} ${refYear}`,
+    pastThreeMonths,
+    currentMonth,
+    nextThreeMonthsForecast,
+    summary: {
+      pastTotalRevenue,
+      pastTotalExpenses,
+      pastTotalProfit,
+      pastAvgProfit: Math.round(pastTotalProfit / 3),
+      forecastTotalRevenue,
+      forecastTotalExpenses,
+      forecastTotalProfit,
+      forecastAvgProfit: Math.round(forecastTotalProfit / 3),
+      growthVsPastPct,
+    },
+    selectedRange: {
+      startDate: `${rangeStart.getFullYear()}-${String(rangeStart.getMonth() + 1).padStart(2, '0')}-${String(rangeStart.getDate()).padStart(2, '0')}`,
+      endDate: `${rangeEnd.getFullYear()}-${String(rangeEnd.getMonth() + 1).padStart(2, '0')}-${String(rangeEnd.getDate()).padStart(2, '0')}`,
+      summary: {
+        invoiceRevenue: rInvTotal,
+        invoiceCount: rInvCount,
+        financeIncome: rFinIncome,
+        incomeEntryCount: rFinIncCount,
+        financeExpense: rFinExpense,
+        expenseEntryCount: rFinExpCount,
+        payrollExpense: rPayrollTotal,
+        payrollCount: rPayrollCount,
+        revenue: rRevenue,
+        expenses: rExpenses,
+        profit: rProfit,
+        marginPct: rMarginPct,
+      },
+      monthlyBreakdown: rangeMonthlyBreakdown,
+    },
+    pipeline,
+    geminiStatus: {
+      configured: geminiCfg.configured,
+      model: geminiCfg.model,
+      maskedKey: geminiCfg.maskedKey,
+      source: geminiCfg.source,
+    },
+  };
+}
+
+// @desc    Get past 3M + current + next 3M profit analysis & custom date range summary
+// @route   GET /api/analytics/profit-analysis
+exports.getProfitAnalysis = async (req, res, next) => {
+  try {
+    const { startDate, endDate, branch } = req.query;
+    const data = await computeProfitAnalysisData({ startDateStr: startDate, endDateStr: endDate, branch });
+    res.json({ success: true, ...data });
+  } catch (err) {
+    console.error('[profit-analysis] failed:', err.message);
+    next(err);
+  }
+};
+
+// @desc    Run Gemini Pro AI profit analysis (past 3M + next 3M forecast)
+// @route   POST /api/analytics/profit-ai-analysis
+exports.runProfitAiAnalysis = async (req, res, next) => {
+  try {
+    const { startDate, endDate, branch } = req.body || {};
+    const financialData = await computeProfitAnalysisData({ startDateStr: startDate, endDateStr: endDate, branch });
+    const aiResult = await analyzeProfitWithGemini(financialData);
+
+    // Replace baseline forecast with Gemini's projected values when AI succeeded
+    const mergedForecast = financialData.nextThreeMonthsForecast.map((base, idx) => {
+      const aiRow = aiResult.analysis?.nextThreeMonthsForecast?.[idx];
+      if (!aiRow) return base;
+      const rev = Number(aiRow.projectedRevenue ?? base.projectedRevenue);
+      const exp = Number(aiRow.projectedExpense ?? base.projectedExpense);
+      const prof = Number(aiRow.projectedProfit ?? (rev - exp));
+      return {
+        ...base,
+        projectedRevenue: rev,
+        projectedExpense: exp,
+        projectedProfit: prof,
+        marginPct: rev > 0 ? Math.round((prof / rev) * 1000) / 10 : 0,
+        confidence: aiRow.confidence || base.confidence,
+        rationale: aiRow.rationale || '',
+      };
+    });
+
+    const forecastTotalRevenue = mergedForecast.reduce((s, m) => s + m.projectedRevenue, 0);
+    const forecastTotalExpenses = mergedForecast.reduce((s, m) => s + m.projectedExpense, 0);
+    const forecastTotalProfit = mergedForecast.reduce((s, m) => s + m.projectedProfit, 0);
+    const pastTotalProfit = financialData.summary.pastTotalProfit;
+
+    res.json({
+      success: true,
+      ...financialData,
+      nextThreeMonthsForecast: mergedForecast,
+      summary: {
+        ...financialData.summary,
+        forecastTotalRevenue,
+        forecastTotalExpenses,
+        forecastTotalProfit,
+        forecastAvgProfit: Math.round(forecastTotalProfit / 3),
+        growthVsPastPct: pastTotalProfit !== 0
+          ? Math.round(((forecastTotalProfit - pastTotalProfit) / Math.abs(pastTotalProfit)) * 1000) / 10
+          : (forecastTotalProfit > 0 ? 100 : 0),
+      },
+      ai: aiResult,
+    });
+  } catch (err) {
+    console.error('[profit-ai-analysis] failed:', err.message);
+    next(err);
+  }
+};
+
+// @desc    Get Gemini Pro configuration status (never exposes raw API key)
+// @route   GET /api/analytics/gemini-config
+exports.getGeminiStatus = async (_req, res, next) => {
+  try {
+    const cfg = await getGeminiConfig();
+    res.json({
+      success: true,
+      configured: cfg.configured,
+      model: cfg.model,
+      maskedKey: cfg.maskedKey,
+      source: cfg.source,
+    });
+  } catch (err) { next(err); }
+};
+
+// @desc    Save & test Gemini Pro API key in SiteSetting (Admin only)
+// @route   POST /api/analytics/gemini-config
+exports.saveGeminiConfig = async (req, res, next) => {
+  try {
+    const { apiKey, model = 'gemini-2.5-pro', testOnly = false, clearKey = false } = req.body || {};
+
+    if (clearKey) {
+      let settings = await SiteSetting.findOne().select('+geminiApiKey');
+      if (settings) {
+        settings.geminiApiKey = '';
+        await settings.save();
+      }
+      const fallbackCfg = await getGeminiConfig();
+      return res.json({
+        success: true,
+        message: 'Stored Gemini API key cleared.',
+        configured: fallbackCfg.configured,
+        model: fallbackCfg.model || model,
+        maskedKey: fallbackCfg.maskedKey,
+        source: fallbackCfg.source,
+      });
+    }
+
+    const trimmedKey = String(apiKey || '').trim();
+    const currentCfg = await getGeminiConfig();
+    const effectiveKey = trimmedKey || currentCfg.apiKey;
+
+    if (!effectiveKey) {
+      return res.status(400).json({ success: false, message: 'Please enter a valid Gemini API key.' });
+    }
+
+    const testResult = await testGeminiApiKey(effectiveKey, model);
+    if (!testResult.ok) {
+      return res.status(400).json({
+        success: false,
+        message: `Gemini API test failed: ${testResult.error}`,
+        error: testResult.error,
+      });
+    }
+
+    if (testOnly) {
+      return res.json({
+        success: true,
+        message: `Connection successful using ${testResult.modelUsed}!`,
+        modelUsed: testResult.modelUsed,
+      });
+    }
+
+    let settings = await SiteSetting.findOne().select('+geminiApiKey');
+    if (!settings) {
+      settings = await SiteSetting.create({
+        geminiApiKey: effectiveKey,
+        geminiModel: testResult.modelUsed || model,
+      });
+    } else {
+      if (trimmedKey) settings.geminiApiKey = trimmedKey;
+      settings.geminiModel = testResult.modelUsed || model;
+      await settings.save();
+    }
+
+    res.json({
+      success: true,
+      message: `Gemini Pro connected successfully (${testResult.modelUsed})!`,
+      configured: true,
+      model: testResult.modelUsed || model,
+      maskedKey: maskKey(effectiveKey),
+      source: 'settings',
+    });
+  } catch (err) {
+    console.error('[gemini-config] failed:', err.message);
+    next(err);
+  }
+};
+
+// @desc    Run Gemini Pro AI predictions & action plan for Website / Social / Marketing / Suggestions
+// @route   POST /api/analytics/ai-domain-analysis
+exports.runDomainAiAnalysis = async (req, res, next) => {
+  try {
+    const { domainType = 'suggestions', contextData = {} } = req.body || {};
+    const [aiResult, geminiCfg] = await Promise.all([
+      analyzeDomainWithGemini({ domainType, contextData }),
+      getGeminiConfig(),
+    ]);
+
+    res.json({
+      success: true,
+      domainType,
+      geminiStatus: {
+        configured: geminiCfg.configured,
+        model: geminiCfg.model,
+        maskedKey: geminiCfg.maskedKey,
+        source: geminiCfg.source,
+      },
+      ai: aiResult,
+    });
+  } catch (err) {
+    console.error('[ai-domain-analysis] failed:', err.message);
     next(err);
   }
 };

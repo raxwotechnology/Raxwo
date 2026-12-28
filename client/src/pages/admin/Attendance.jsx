@@ -11,6 +11,8 @@ import useAuthStore from '../../store/authStore'
 import FilterBar from '../../components/ui/FilterBar'
 import ExportBar from '../../components/ui/ExportBar'
 import SideDrawer from '../../components/ui/SideDrawer'
+import { groupByTeamLeader } from '../../lib/teamGrouping'
+import { exportAttendanceGroupedPdf } from '../../lib/hrGroupedPdf'
 import {
   ResponsiveContainer, BarChart, Bar, LineChart, Line,
   CartesianGrid, XAxis, YAxis, Tooltip, Legend, PieChart, Pie, Cell,
@@ -24,6 +26,15 @@ const STATUS_OPTIONS = ['present', 'present_short', 'absent', 'leave', 'half_day
 const STATUS_COLOR = {
   present: 'badge-green', present_short: 'badge-blue', absent: 'badge-red',
   leave: 'badge-yellow', half_day: 'badge-blue', short_leave: 'badge-purple', late: 'badge-yellow',
+}
+const STATUS_HEX = {
+  present: '#22c55e',
+  present_short: '#3b82f6',
+  absent: '#ef4444',
+  leave: '#f59e0b',
+  half_day: '#0ea5e9',
+  short_leave: '#8b5cf6',
+  late: '#f97316',
 }
 const PIE_COLORS = ['#22c55e', '#3b82f6', '#ef4444', '#f59e0b', '#8b5cf6', '#06b6d4', '#f97316']
 
@@ -250,12 +261,43 @@ export default function AdminAttendance() {
   }
 
   // ── Analytics derived ────────────────────────────────────────────────────────
-  const pieData = Object.entries(analytics.byStatus || {}).map(([k, v]) => ({ name: k.replace('_', ' '), value: v }))
+  const pieData = Object.entries(analytics.byStatus || {}).map(([k, v]) => ({
+    key: k,
+    name: k.replace('_', ' '),
+    value: v,
+    color: STATUS_HEX[k] || '#94a3b8',
+  }))
   const dailyTrend = analytics.dailyTrend || []
   const byEmployee = analytics.byEmployee || []
 
+  const groupedRecords = useMemo(() => groupByTeamLeader(records, employees), [records, employees])
+  const periodLabel = filterMode === 'range' || filterMode === 'single'
+    ? `${fmtDate(dateFrom)}${dateFrom !== dateTo ? ` to ${fmtDate(dateTo)}` : ''}`
+    : `${new Date(year, month - 1).toLocaleString('default', { month: 'long' })} ${year}`
+
+  const handleExportPdf = async () => {
+    try {
+      const filters = [
+        statusFilter ? `Status: ${statusFilter.replace('_', ' ')}` : '',
+        empFilter ? 'Filtered by Employee' : '',
+        branchFilter ? `Branch: ${branches.find(b => String(b._id) === String(branchFilter))?.name || branchFilter}` : '',
+      ].filter(Boolean).join(' · ')
+      await exportAttendanceGroupedPdf({
+        records,
+        employees,
+        periodLabel,
+        filterSummary: filters,
+      })
+      toast.success('Attendance PDF exported by Team Leader')
+    } catch (err) {
+      console.error(err)
+      toast.error('Failed to export Attendance PDF')
+    }
+  }
+
   // ── Export columns ───────────────────────────────────────────────────────────
   const exportColumns = [
+    { header: 'Team Leader', accessor: r => r.employee?.manager?.name || 'Unassigned' },
     { header: 'Employee', accessor: r => r.employee?.userId?.name || '—' },
     { header: 'Emp No', accessor: r => r.employee?.employeeNo || '—' },
     { header: 'Date', accessor: r => fmtDate(r.date) },
@@ -280,7 +322,8 @@ export default function AdminAttendance() {
         </div>
         <div className="flex gap-2 flex-wrap">
           <ExportBar data={records} columns={exportColumns} title="Attendance Report"
-            filters={{ Period: filterMode === 'range' ? `${fmtDate(dateFrom)}${dateFrom !== dateTo ? ` to ${fmtDate(dateTo)}` : ''}` : `${month}/${year}`, Status: statusFilter || 'All', Employee: empFilter || 'All', Branch: branchFilter || 'All' }} />
+            onExportPDF={handleExportPdf}
+            filters={{ Period: periodLabel, Status: statusFilter || 'All', Employee: empFilter || 'All', Branch: branchFilter || 'All' }} />
           {canMarkAttendance && (
             <button onClick={openCreate} className="btn-primary gap-2"><FiPlus size={14} /> Add Record</button>
           )}
@@ -411,7 +454,7 @@ export default function AdminAttendance() {
                 <ResponsiveContainer width="100%" height={160}>
                   <PieChart>
                     <Pie data={pieData} cx="50%" cy="50%" outerRadius={65} dataKey="value" label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`} labelLine={false} fontSize={10}>
-                      {pieData.map((_, i) => <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />)}
+                      {pieData.map((d, i) => <Cell key={d.key || i} fill={d.color || PIE_COLORS[i % PIE_COLORS.length]} />)}
                     </Pie>
                     <Tooltip />
                   </PieChart>
@@ -420,7 +463,7 @@ export default function AdminAttendance() {
                   {pieData.map((d, i) => (
                     <div key={d.name} className="flex items-center justify-between text-xs text-slate-600">
                       <div className="flex items-center gap-1.5">
-                        <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ background: PIE_COLORS[i % PIE_COLORS.length] }} />
+                        <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ background: d.color || PIE_COLORS[i % PIE_COLORS.length] }} />
                         <span className="capitalize">{d.name}</span>
                       </div>
                       <span className="font-semibold">{d.value}</span>
@@ -540,58 +583,103 @@ export default function AdminAttendance() {
         </div>
       </div>
 
-      {/* Records table */}
-      <div className="table-container">
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Employee</th><th>Date</th><th>Status</th>
-              <th>Clock In</th><th>Clock Out</th><th>Worked</th><th>Notes</th><th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {isLoading ? (
-              <tr><td colSpan={8} className="text-center py-12">
-                <div className="w-7 h-7 border-4 border-secondary/30 border-t-secondary rounded-full animate-spin mx-auto" />
-              </td></tr>
-            ) : records.length === 0 ? (
-              <tr><td colSpan={8} className="text-center py-12 text-slate-400">No records found for this period.</td></tr>
-            ) : records.map(r => (
-              <tr key={r._id}>
-                <td>
-                  <div className="font-medium text-slate-800">
-                    {r.employee?.userId?.name || (r.employee?.firstName ? `${r.employee.firstName} ${r.employee.lastName || ''}`.trim() : '') || (employees.find(emp => String(emp._id) === String(r.employee?._id || r.employee))?.userId?.name) || 'Employee'}
-                  </div>
-                  <div className="text-xs text-slate-400">{r.employee?.employeeNo || employees.find(emp => String(emp._id) === String(r.employee?._id || r.employee))?.employeeNo || ''}</div>
-                </td>
-                <td className="text-slate-600 text-sm whitespace-nowrap">{fmtDate(r.date)}</td>
-                <td>
-                  <span className={`badge capitalize ${STATUS_COLOR[r.isHalfDay ? 'half_day' : r.status] || 'badge-gray'}`}>
-                    {r.isHalfDay ? 'Half Day' : (r.status || '').replace('_', ' ')}
+      {/* Records table — grouped cleanly by Team Leader */}
+      <div className="space-y-4">
+        {isLoading ? (
+          <div className="table-container py-12 text-center">
+            <div className="w-7 h-7 border-4 border-secondary/30 border-t-secondary rounded-full animate-spin mx-auto" />
+          </div>
+        ) : groupedRecords.length === 0 ? (
+          <div className="table-container py-12 text-center text-slate-400">
+            No records found for this period.
+          </div>
+        ) : groupedRecords.map((group) => {
+          const gPresent = group.items.filter(x => (x.isHalfDay ? 'half_day' : x.status) === 'present').length
+          const gLate = group.items.filter(x => x.status === 'late').length
+          const gLeave = group.items.filter(x => x.status === 'leave').length
+          const gAbsent = group.items.filter(x => x.status === 'absent').length
+          return (
+            <div key={group.key} className="table-container overflow-hidden">
+              {/* Team Leader Header */}
+              <div className={`px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2 ${
+                group.isUnassigned ? 'bg-slate-50 border-slate-200' : 'bg-sky-50/70 border-sky-200/80'
+              }`}>
+                <div className="flex items-center gap-2">
+                  <FiUsers size={15} className={group.isUnassigned ? 'text-slate-400' : 'text-secondary'} />
+                  <span className="text-sm font-bold text-slate-800">
+                    {group.isUnassigned ? group.leaderName : `Team Leader: ${group.leaderName}`}
                   </span>
-                </td>
-                <td className="text-slate-600 text-sm">{fmt(r.checkIn)}</td>
-                <td className="text-slate-600 text-sm">{fmt(r.checkOut)}</td>
-                <td className="text-slate-600 text-sm font-medium">
-                  {r.totalWorkedHours ? `${r.totalWorkedHours}h` : '—'}
-                </td>
-                <td className="text-slate-500 text-xs max-w-[120px] truncate">{r.notes || '—'}</td>
-                <td>
-                  <div className="flex gap-1">
-                    <button onClick={() => setViewRecord(r)} className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-400 hover:text-secondary" title="View">
-                      <FiEye size={13} />
-                    </button>
-                    {canMarkAttendance && (
-                      <button onClick={() => openEdit(r)} className="p-1.5 hover:bg-blue-50 rounded-lg text-slate-400 hover:text-secondary" title="Edit">
-                        <FiEdit2 size={13} />
-                      </button>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                  <span className="text-[11px] font-medium text-slate-500">
+                    ({group.items.length} record{group.items.length !== 1 ? 's' : ''})
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap text-[11px] font-semibold">
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">Present: {gPresent}</span>
+                  {gLate > 0 && <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">Late: {gLate}</span>}
+                  {gLeave > 0 && <span className="px-2 py-0.5 rounded-full bg-yellow-50 text-yellow-700 border border-yellow-200">Leave: {gLeave}</span>}
+                  <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200">Absent: {gAbsent}</span>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Employee</th><th>Date</th><th>Status</th>
+                      <th>Clock In</th><th>Clock Out</th><th>Worked</th><th>Notes</th><th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {group.items.map(r => {
+                      const emp = r.__resolvedEmp || r.employee || {}
+                      const displayName = emp.userId?.name || (emp.firstName ? `${emp.firstName} ${emp.lastName || ''}`.trim() : '') || (employees.find(e => String(e._id) === String(emp._id || emp))?.userId?.name) || 'Employee'
+                      const displayNo = emp.employeeNo || employees.find(e => String(e._id) === String(emp._id || emp))?.employeeNo || ''
+                      return (
+                        <tr key={r._id} className={r.__isLeaderRow ? 'bg-amber-50/40' : ''}>
+                          <td>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-medium text-slate-800">{displayName}</span>
+                              {r.__isLeaderRow && (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                                  Team Leader
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-slate-400">{displayNo}</div>
+                          </td>
+                          <td className="text-slate-600 text-sm whitespace-nowrap">{fmtDate(r.date)}</td>
+                          <td>
+                            <span className={`badge capitalize ${STATUS_COLOR[r.isHalfDay ? 'half_day' : r.status] || 'badge-gray'}`}>
+                              {r.isHalfDay ? 'Half Day' : (r.status || '').replace('_', ' ')}
+                            </span>
+                          </td>
+                          <td className="text-slate-600 text-sm">{fmt(r.checkIn)}</td>
+                          <td className="text-slate-600 text-sm">{fmt(r.checkOut)}</td>
+                          <td className="text-slate-600 text-sm font-medium">
+                            {r.totalWorkedHours ? `${r.totalWorkedHours}h` : '—'}
+                          </td>
+                          <td className="text-slate-500 text-xs max-w-[120px] truncate">{r.notes || '—'}</td>
+                          <td>
+                            <div className="flex gap-1">
+                              <button onClick={() => setViewRecord(r)} className="p-1.5 hover:bg-slate-100 rounded-lg text-slate-400 hover:text-secondary" title="View">
+                                <FiEye size={13} />
+                              </button>
+                              {canMarkAttendance && (
+                                <button onClick={() => openEdit(r)} className="p-1.5 hover:bg-blue-50 rounded-lg text-slate-400 hover:text-secondary" title="Edit">
+                                  <FiEdit2 size={13} />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )
+        })}
       </div>
 
       {/* Add/Edit Modal */}

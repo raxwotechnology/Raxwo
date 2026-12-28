@@ -1,4 +1,5 @@
 const { fetchSocialPlatformData, missingPlatforms } = require('../utils/socialPlatformFetch');
+const { analyzeSocialWithGemini, getGeminiConfig } = require('../services/geminiService');
 
 async function respondWithPlatformData(req, res, next) {
   try {
@@ -31,3 +32,50 @@ async function respondWithPlatformData(req, res, next) {
 
 exports.getSocialAnalytics = respondWithPlatformData;
 exports.postSocialAnalytics = respondWithPlatformData;
+
+// @desc    Run Gemini Pro AI time-based social media updates & analysis
+// @route   POST /api/platform-data/ai-analysis
+exports.runSocialAiAnalysis = async (req, res, next) => {
+  try {
+    const {
+      platform = 'all',
+      timeframe = '30d',
+      startDate,
+      endDate,
+      credentials = {},
+      summary = {},
+    } = req.body || {};
+
+    const { data } = await fetchSocialPlatformData(
+      typeof credentials === 'object' && credentials ? credentials : {}
+    );
+
+    const [aiResult, geminiCfg] = await Promise.all([
+      analyzeSocialWithGemini({
+        platform,
+        timeframe,
+        startDate,
+        endDate,
+        rawData: data,
+        summary,
+      }),
+      getGeminiConfig(),
+    ]);
+
+    res.json({
+      success: true,
+      platform,
+      period: { timeframe, startDate: startDate || null, endDate: endDate || null },
+      geminiStatus: {
+        configured: geminiCfg.configured,
+        model: geminiCfg.model,
+        maskedKey: geminiCfg.maskedKey,
+        source: geminiCfg.source,
+      },
+      ai: aiResult,
+    });
+  } catch (err) {
+    console.error('[social-ai-analysis] failed:', err.message);
+    next(err);
+  }
+};

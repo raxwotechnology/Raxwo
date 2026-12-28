@@ -97,9 +97,9 @@ exports.getEmployees = async (req, res, next) => {
     }
 
     let employees = await Employee.find(query)
-      .select('_id userId employeeNo department designation branch manager employmentType status basicSalary allowances joinedDate phone mobile internship contract profilePhoto')
+      .select('_id userId employeeNo department designation branch manager employmentType status basicSalary allowances joinedDate phone mobile primaryPhone secondaryPhone idType idNumber nic dob gender address currentAddress permanentAddress emergencyContact skills portfolioUrl epfEtfEnrolled epfNumber etfNumber internship contract profilePhoto')
       .populate('userId', 'name email phone avatar role')
-      .populate('manager', 'name email avatar role')
+      .populate('manager', 'name email phone avatar role')
       .sort({ createdAt: -1 })
       .lean();
 
@@ -185,13 +185,18 @@ exports.getEmployee = async (req, res, next) => {
   try {
     const employee = await Employee.findById(req.params.id)
       .populate('userId', 'name email phone avatar role')
-      .populate('manager', 'name email');
+      .populate('manager', 'name email phone avatar role');
     if (!employee) return res.status(404).json({ success: false, message: 'Employee not found' });
 
     if (req.user && !isTopManagerOrAdmin(req.user)) {
       const isAssignedToMe = employee.manager && String(employee.manager._id || employee.manager) === String(req.user._id);
       const isMyOwnRecord = employee.userId && String(employee.userId._id || employee.userId) === String(req.user._id);
+      let inManagerScope = false;
       if (!isAssignedToMe && !isMyOwnRecord) {
+        const scope = await getManagerScope(req.user);
+        inManagerScope = scope.employeeIds.some(id => String(id) === String(employee._id));
+      }
+      if (!isAssignedToMe && !isMyOwnRecord && !inManagerScope) {
         return res.status(403).json({ success: false, message: 'You are not authorized to view this employee profile.' });
       }
     }

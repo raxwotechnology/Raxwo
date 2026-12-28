@@ -13,8 +13,10 @@ import { lookupLoaders } from '../../lib/lookupApi'
 import useAuthStore from '../../store/authStore'
 import {
   FiCheck, FiX, FiCalendar, FiPlus, FiEye, FiEdit2, FiTrash2, FiFilter,
-  FiUpload, FiAlertTriangle, FiInfo, FiCheckCircle, FiClock, FiUser
+  FiUpload, FiAlertTriangle, FiInfo, FiCheckCircle, FiClock, FiUser, FiUsers
 } from 'react-icons/fi'
+import { groupByTeamLeader } from '../../lib/teamGrouping'
+import { exportLeavesGroupedPdf } from '../../lib/hrGroupedPdf'
 
 const TYPE_COLORS = {
   annual:'badge-blue', sick:'badge-red', casual:'badge-yellow', medical:'badge-red',
@@ -114,7 +116,7 @@ export default function AdminLeaves() {
   const { data: employeesData } = useQuery({
     queryKey: ['employees-mini'],
     queryFn: () => api.get(assignableEmployeesUrl()).then(r => r.data),
-    enabled: showAssign,
+    staleTime: 60 * 1000,
   })
   const employees = employeesData?.employees || []
 
@@ -287,8 +289,30 @@ export default function AdminLeaves() {
 
   const pendingCount = leaves.filter(l => l.status === 'pending').length
   const myPendingCount = myLeaves.filter(l => l.status === 'pending').length
+  const groupedLeaves = useMemo(() => groupByTeamLeader(leaves, employees), [leaves, employees])
+
+  const handleExportPdf = async () => {
+    try {
+      const filters = [
+        statusFilter ? `Status: ${statusFilter}` : 'All Statuses',
+        branchFilter ? `Branch: ${branches.find(b => String(b._id) === String(branchFilter))?.name || branchFilter}` : '',
+        dateFrom ? `From: ${dateFrom}` : '',
+        dateTo ? `To: ${dateTo}` : '',
+      ].filter(Boolean).join(' · ')
+      await exportLeavesGroupedPdf({
+        leaves,
+        employees,
+        filterSummary: filters,
+      })
+      toast.success('Leave Management PDF exported by Team Leader')
+    } catch (err) {
+      console.error(err)
+      toast.error('Failed to export Leave PDF')
+    }
+  }
 
   const exportColumns = [
+    { header: 'Team Leader', accessor: r => r.employee?.manager?.name || 'Unassigned' },
     { header: 'Employee', accessor: r => r.employee?.userId?.name || '—' },
     { header: 'Emp No', accessor: r => r.employee?.employeeNo || '—' },
     { header: 'Leave Type', accessor: r => r.leaveType?.replace('_', ' ') || '—' },
@@ -296,6 +320,17 @@ export default function AdminLeaves() {
     { header: 'Start Date', accessor: r => fmt(r.startDate) },
     { header: 'End Date', accessor: r => fmt(r.endDate) },
     { header: 'Days', accessor: r => r.days },
+    {
+      header: 'Policy Balance',
+      accessor: r => {
+        const pb = r.policyBalance
+        if (!pb) return '—'
+        if (pb.isUnlimited) return 'Unlimited'
+        return pb.isExhausted
+          ? `Exhausted (${pb.used}/${pb.quota} used, 0 left)`
+          : `${pb.used}/${pb.quota} used, ${pb.remaining} left`
+      },
+    },
     { header: 'Reason', accessor: r => r.reason || '—' },
     { header: 'Remarks', accessor: r => r.remarks || '—' },
   ]
@@ -320,6 +355,7 @@ export default function AdminLeaves() {
               data={leaves} 
               columns={exportColumns} 
               title="Leave Report"
+              onExportPDF={handleExportPdf}
               filters={{ 
                 Status: statusFilter || 'All', 
                 Branch: branchFilter || 'All', 
@@ -380,17 +416,22 @@ export default function AdminLeaves() {
       {/* ── TAB 1: ALL LEAVE REQUESTS ── */}
       {activeTab === 'all' && (
         <div className="space-y-6">
-          {/* KPI Cards */}
+          {/* KPI Cards (click to filter by status) */}
           <div className="grid grid-cols-3 gap-4">
             {[
-              { label:'Pending', count: leaves.filter(l=>l.status==='pending').length, color:'bg-amber-50 border-amber-200 text-amber-700' },
-              { label:'Approved', count: leaves.filter(l=>l.status==='approved').length, color:'bg-emerald-50 border-emerald-200 text-emerald-700' },
-              { label:'Rejected', count: leaves.filter(l=>l.status==='rejected').length, color:'bg-red-50 border-red-200 text-red-700' },
+              { key: 'pending', label:'Pending', count: leaves.filter(l=>l.status==='pending').length, color:'bg-amber-50 border-amber-200 text-amber-700', ring:'ring-amber-400' },
+              { key: 'approved', label:'Approved', count: leaves.filter(l=>l.status==='approved').length, color:'bg-emerald-50 border-emerald-200 text-emerald-700', ring:'ring-emerald-400' },
+              { key: 'rejected', label:'Rejected', count: leaves.filter(l=>l.status==='rejected').length, color:'bg-red-50 border-red-200 text-red-700', ring:'ring-red-400' },
             ].map(c => (
-              <div key={c.label} className={`card border ${c.color} p-4 text-center`}>
+              <button
+                key={c.key}
+                type="button"
+                onClick={() => setStatusFilter(prev => prev === c.key ? '' : c.key)}
+                className={`card border ${c.color} p-4 text-center transition-all cursor-pointer ${statusFilter === c.key ? `ring-2 ${c.ring} shadow-sm` : 'hover:shadow-sm'}`}
+              >
                 <p className="text-2xl font-bold font-heading">{c.count}</p>
                 <p className="text-sm mt-0.5">{c.label}</p>
-              </div>
+              </button>
             ))}
           </div>
 
@@ -430,110 +471,250 @@ export default function AdminLeaves() {
             </div>
           </div>
 
-          {/* Leave List */}
-          <div className="space-y-3">
+          {/* Leave List — grouped by Team Leader & separated by Approved / Pending / Rejected */}
+          <div className="space-y-5">
             {isLoading ? (
               <div className="flex justify-center py-16">
                 <div className="w-8 h-8 border-4 border-secondary/30 border-t-secondary rounded-full animate-spin"/>
               </div>
-            ) : leaves.length === 0 ? (
+            ) : groupedLeaves.length === 0 ? (
               <div className="text-center py-16 text-gray-400 bg-white rounded-xl border border-slate-200">
                 <FiCalendar size={40} className="mx-auto mb-2 opacity-30"/>
                 <p>No leave requests found</p>
               </div>
-            ) : leaves.map(leave => {
-              const isOwnLeave = leave.employee?.userId?._id === user?._id
+            ) : groupedLeaves.map(group => {
+              const gApproved = group.items.filter(l => l.status === 'approved')
+              const gPending = group.items.filter(l => l.status === 'pending')
+              const gRejected = group.items.filter(l => l.status === 'rejected')
+              const sections = [
+                { key: 'approved', title: 'Approved', items: gApproved, dot: 'bg-emerald-500', bar: 'bg-emerald-50/80 text-emerald-800 border-emerald-200' },
+                { key: 'pending', title: 'Pending', items: gPending, dot: 'bg-amber-500', bar: 'bg-amber-50/80 text-amber-800 border-amber-200' },
+                { key: 'rejected', title: 'Rejected', items: gRejected, dot: 'bg-rose-500', bar: 'bg-rose-50/80 text-rose-800 border-rose-200' },
+              ].filter(sec => sec.items.length > 0)
+
               return (
-                <motion.div key={leave._id} initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} className="card card-body">
-                  <div className="flex flex-col md:flex-row md:items-center gap-4">
-                    {/* Employee info */}
-                    <div className="flex items-center gap-3 flex-1 min-w-0">
-                      <div className="w-10 h-10 rounded-full bg-secondary/10 flex items-center justify-center text-secondary font-bold flex-shrink-0">
-                        {leave.employee?.userId?.name?.charAt(0).toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <p className="font-semibold text-gray-800 truncate">{leave.employee?.userId?.name}</p>
-                          {isOwnLeave && (
-                            <span className="badge badge-purple text-[10px] py-0 px-1.5">You</span>
-                          )}
-                        </div>
-                        <p className="text-xs text-gray-400">{leave.employee?.employeeNo} · {leave.employee?.department || leave.employee?.designation}</p>
-                      </div>
-                    </div>
-
-                    {/* Details */}
-                    <div className="flex flex-wrap gap-2 flex-1">
-                      <span className={`badge ${TYPE_COLORS[leave.leaveType]||'badge-gray'} capitalize`}>{leave.leaveType?.replace('_',' ')}</span>
-                      <span className="text-sm text-gray-600 flex items-center gap-1">
-                        <FiCalendar size={12}/> {fmt(leave.startDate)} {leave.startDate !== leave.endDate && `→ ${fmt(leave.endDate)}`}
+                <div key={group.key} className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+                  {/* Team Leader Header */}
+                  <div className={`px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2 ${
+                    group.isUnassigned ? 'bg-slate-50 border-slate-200' : 'bg-sky-50/70 border-sky-200/80'
+                  }`}>
+                    <div className="flex items-center gap-2">
+                      <FiUsers size={15} className={group.isUnassigned ? 'text-slate-400' : 'text-secondary'} />
+                      <span className="text-sm font-bold text-slate-800">
+                        {group.isUnassigned ? group.leaderName : `Team Leader: ${group.leaderName}`}
                       </span>
-                      <span className="badge badge-navy">{leave.days === 0.5 ? 'Half Day' : `${leave.days} day${leave.days>1?'s':''}`}</span>
-                      {leave.halfDayPeriod && <span className="badge badge-blue">{leave.halfDayPeriod}</span>}
-                      {leave.shortLeaveDuration && <span className="badge badge-purple">{leave.shortLeaveDuration}h</span>}
-                      <span className={`badge ${STATUS_COLORS[leave.status]} capitalize`}>{leave.status}</span>
-                      {leave.insufficientBalance && (
-                        <span className="badge badge-red gap-1"><FiAlertTriangle size={11}/> Insufficient Balance</span>
-                      )}
+                      <span className="text-[11px] font-medium text-slate-500">
+                        ({group.items.length} request{group.items.length !== 1 ? 's' : ''})
+                      </span>
                     </div>
-
-                    {/* Actions */}
-                    <div className="flex items-center gap-1 flex-shrink-0">
-                      <button onClick={() => setViewLeave(leave)} className="p-1.5 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg" title="View">
-                        <FiEye size={14}/>
-                      </button>
-                      {leave.status !== 'approved' && (
-                        <button onClick={() => { setEditLeave(leave); setEditForm({ leaveType: leave.leaveType, startDate: leave.startDate?.slice(0,10), endDate: leave.endDate?.slice(0,10), reason: leave.reason || '' }) }}
-                          className="p-1.5 text-gray-400 hover:text-orange-500 hover:bg-orange-50 rounded-lg" title="Edit">
-                          <FiEdit2 size={14}/>
-                        </button>
-                      )}
-                      <button type="button" onClick={() => requestDeleteLeave(leave._id)} className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg" title="Delete">
-                        <FiTrash2 size={14}/>
-                      </button>
+                    <div className="flex items-center gap-1.5 flex-wrap text-[11px] font-semibold">
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">Approved: {gApproved.length}</span>
+                      <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">Pending: {gPending.length}</span>
+                      <span className="px-2 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200">Rejected: {gRejected.length}</span>
                     </div>
                   </div>
 
-                  {/* Reason */}
-                  <div className="mt-3 pt-3 border-t border-gray-50 text-xs text-gray-500 space-y-0.5">
-                    <p><span className="font-medium">Reason:</span> {leave.reason || '—'}</p>
-                    {leave.documentUrl && (
-                      <p>
-                        <span className="font-medium">Attachment:</span>{' '}
-                        <a href={mediaUrl(leave.documentUrl)} target="_blank" rel="noreferrer" className="text-secondary underline hover:text-secondary/80">
-                          View Uploaded Document
-                        </a>
-                      </p>
-                    )}
-                    {leave.remarks && <p><span className="font-medium">Remarks:</span> {leave.remarks}</p>}
-                    {leave.rejectedReason && <p><span className="font-medium text-red-600">Rejection reason:</span> {leave.rejectedReason}</p>}
-                  </div>
-
-                  {/* Approve / Reject inline (pending only) */}
-                  {leave.status === 'pending' && (
-                    <div className="mt-3 pt-3 border-t border-dashed border-gray-100 flex flex-col sm:flex-row gap-2 items-center">
-                      {isOwnLeave && user?.role !== 'admin' ? (
-                        <div className="flex items-center gap-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 px-3 py-2 rounded-lg w-full">
-                          <FiAlertTriangle size={14} className="shrink-0"/>
-                          <span>This is your own leave request. It is pending approval from an Administrator.</span>
+                  {/* Status-separated subsections */}
+                  <div className="p-4 space-y-4">
+                    {sections.map(sec => (
+                      <div key={sec.key} className="space-y-2.5">
+                        <div className={`px-3 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-2 ${sec.bar}`}>
+                          <span className={`w-2 h-2 rounded-full ${sec.dot}`} />
+                          <span>{sec.title} ({sec.items.length})</span>
                         </div>
-                      ) : (
-                        <>
-                          <input placeholder="Remarks (optional)" value={remarks[leave._id]||''} onChange={e=>setRemarks(r=>({...r,[leave._id]:e.target.value}))} className="form-input text-xs py-1.5 flex-1" />
-                          <input placeholder="Rejection reason (required to reject)" value={rejectionReasons[leave._id]||''} onChange={e=>setRejectionReasons(r=>({...r,[leave._id]:e.target.value}))} className="form-input text-xs py-1.5 flex-1 border-red-200" />
-                          <div className="flex gap-2">
-                            <button onClick={()=>updateMut.mutate({id:leave._id,status:'approved',remarks:remarks[leave._id]||''})} className="btn-success btn-sm px-4">
-                              <FiCheck size={13}/> Approve
-                            </button>
-                            <button onClick={()=>handleAction(leave._id,'rejected')} className="btn-danger btn-sm px-4">
-                              <FiX size={13}/> Reject
-                            </button>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </motion.div>
+
+                        <div className="space-y-2.5">
+                          {sec.items.map(leave => {
+                            const isOwnLeave = leave.employee?.userId?._id === user?._id
+                            return (
+                              <motion.div
+                                key={leave._id}
+                                initial={{opacity:0,y:6}}
+                                animate={{opacity:1,y:0}}
+                                className={`rounded-xl border p-4 transition-all ${
+                                  leave.__isLeaderRow ? 'bg-amber-50/40 border-amber-200' : 'bg-white border-slate-200/80'
+                                }`}
+                              >
+                                <div className="flex flex-col md:flex-row md:items-center gap-4">
+                                  {/* Employee info */}
+                                  <div className="flex items-center gap-3 flex-1 min-w-0">
+                                    <div className="w-10 h-10 rounded-full bg-secondary/10 flex items-center justify-center text-secondary font-bold flex-shrink-0">
+                                      {leave.employee?.userId?.name?.charAt(0).toUpperCase()}
+                                    </div>
+                                    <div className="min-w-0">
+                                      <div className="flex items-center gap-2 flex-wrap">
+                                        <p className="font-semibold text-gray-800 truncate">{leave.employee?.userId?.name}</p>
+                                        {leave.__isLeaderRow && (
+                                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                                            Team Leader
+                                          </span>
+                                        )}
+                                        {isOwnLeave && (
+                                          <span className="badge badge-purple text-[10px] py-0 px-1.5">You</span>
+                                        )}
+                                      </div>
+                                      <p className="text-xs text-gray-400">{leave.employee?.employeeNo} · {leave.employee?.department || leave.employee?.designation}</p>
+                                    </div>
+                                  </div>
+
+                                  {/* Details */}
+                                  <div className="flex flex-wrap gap-2 flex-1">
+                                    <span className={`badge ${TYPE_COLORS[leave.leaveType]||'badge-gray'} capitalize`}>{leave.leaveType?.replace('_',' ')}</span>
+                                    <span className="text-sm text-gray-600 flex items-center gap-1">
+                                      <FiCalendar size={12}/> {fmt(leave.startDate)} {leave.startDate !== leave.endDate && `→ ${fmt(leave.endDate)}`}
+                                    </span>
+                                    <span className="badge badge-navy">{leave.days === 0.5 ? 'Half Day' : `${leave.days} day${leave.days>1?'s':''}`}</span>
+                                    {leave.halfDayPeriod && <span className="badge badge-blue">{leave.halfDayPeriod}</span>}
+                                    {leave.shortLeaveDuration && <span className="badge badge-purple">{leave.shortLeaveDuration}h</span>}
+                                    <span className={`badge ${STATUS_COLORS[leave.status]} capitalize`}>{leave.status}</span>
+                                    {leave.policyBalance && !leave.policyBalance.isUnlimited && (
+                                      leave.policyBalance.isExhausted ? (
+                                        <span className="badge badge-red gap-1">
+                                          <FiAlertTriangle size={11}/> Quota Exhausted
+                                        </span>
+                                      ) : leave.status === 'pending' && leave.policyBalance.wouldExceedBy > 0 ? (
+                                        <span className="badge badge-yellow gap-1">
+                                          <FiAlertTriangle size={11}/> Exceeds by {leave.policyBalance.wouldExceedBy}d
+                                        </span>
+                                      ) : null
+                                    )}
+                                  </div>
+
+                                  {/* Actions */}
+                                  <div className="flex items-center gap-1 flex-shrink-0">
+                                    <button onClick={() => setViewLeave(leave)} className="p-1.5 text-gray-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg" title="View">
+                                      <FiEye size={14}/>
+                                    </button>
+                                    {leave.status !== 'approved' && (
+                                      <button onClick={() => { setEditLeave(leave); setEditForm({ leaveType: leave.leaveType, startDate: leave.startDate?.slice(0,10), endDate: leave.endDate?.slice(0,10), reason: leave.reason || '' }) }}
+                                        className="p-1.5 text-gray-400 hover:text-orange-500 hover:bg-orange-50 rounded-lg" title="Edit">
+                                        <FiEdit2 size={14}/>
+                                      </button>
+                                    )}
+                                    <button type="button" onClick={() => requestDeleteLeave(leave._id)} className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg" title="Delete">
+                                      <FiTrash2 size={14}/>
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {/* Policy Quota & Remaining Balance Bar */}
+                                {leave.policyBalance && (() => {
+                                  const pb = leave.policyBalance
+                                  const isUnlim = pb.isUnlimited
+                                  const isExh = !isUnlim && pb.isExhausted
+                                  const isOver = !isUnlim && (pb.exceededBy > 0 || (leave.status === 'pending' && pb.wouldExceedBy > 0))
+                                  const pct = (!isUnlim && pb.quota > 0) ? Math.min(100, Math.round((pb.used / pb.quota) * 100)) : 0
+                                  const isLow = !isUnlim && !isExh && !isOver && pb.quota > 0 && (pb.remaining / pb.quota) <= 0.3
+                                  const wrapCls = isExh || pb.exceededBy > 0
+                                    ? 'bg-rose-50/80 border-rose-200 text-rose-800'
+                                    : isOver || isLow
+                                    ? 'bg-amber-50/80 border-amber-200 text-amber-800'
+                                    : isUnlim
+                                    ? 'bg-slate-50 border-slate-200 text-slate-600'
+                                    : 'bg-emerald-50/70 border-emerald-200 text-emerald-800'
+                                  const barCls = isExh || pb.exceededBy > 0
+                                    ? 'bg-rose-500'
+                                    : isOver || isLow
+                                    ? 'bg-amber-500'
+                                    : 'bg-emerald-500'
+                                  return (
+                                    <div className={`mt-3 p-2.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${wrapCls}`}>
+                                      <div className="flex items-center gap-2 flex-wrap">
+                                        <span className="font-bold">Policy: {pb.policyName}</span>
+                                        <span className="opacity-50">·</span>
+                                        {isUnlim ? (
+                                          <span>Unlimited leave (no quota limit)</span>
+                                        ) : (
+                                          <span>
+                                            <span className="font-bold">{pb.used}</span> used / <span className="font-bold">{pb.quota}</span> allowed
+                                            {' · '}
+                                            {isExh ? (
+                                              <span className="font-extrabold">
+                                                All days used (0 left{pb.exceededBy > 0 ? `, exceeded by ${pb.exceededBy}` : ''})
+                                              </span>
+                                            ) : (
+                                              <span className="font-extrabold">{pb.remaining} left</span>
+                                            )}
+                                            {leave.status === 'pending' && pb.wouldExceedBy > 0 && (
+                                              <span className="ml-1.5 font-semibold underline">
+                                                (If approved: exceeds quota by {pb.wouldExceedBy} day{pb.wouldExceedBy !== 1 ? 's' : ''})
+                                              </span>
+                                            )}
+                                          </span>
+                                        )}
+                                      </div>
+                                      {!isUnlim && pb.quota > 0 && (
+                                        <div className="flex items-center gap-2 shrink-0 w-full sm:w-36">
+                                          <div className="flex-1 h-2 bg-white/80 rounded-full overflow-hidden border border-black/5">
+                                            <div className={`h-full rounded-full transition-all ${barCls}`} style={{ width: `${pct}%` }} />
+                                          </div>
+                                          <span className="font-mono font-bold text-[10px] w-8 text-right">{pct}%</span>
+                                        </div>
+                                      )}
+                                    </div>
+                                  )
+                                })()}
+
+                                {/* Reason */}
+                                <div className="mt-3 pt-3 border-t border-gray-100 text-xs text-gray-500 space-y-0.5">
+                                  <p><span className="font-medium">Reason:</span> {leave.reason || '—'}</p>
+                                  {leave.documentUrl && (
+                                    <p>
+                                      <span className="font-medium">Attachment:</span>{' '}
+                                      <a href={mediaUrl(leave.documentUrl)} target="_blank" rel="noreferrer" className="text-secondary underline hover:text-secondary/80">
+                                        View Uploaded Document
+                                      </a>
+                                    </p>
+                                  )}
+                                  {leave.remarks && <p><span className="font-medium">Remarks:</span> {leave.remarks}</p>}
+                                  {leave.rejectedReason && <p><span className="font-medium text-red-600">Rejection reason:</span> {leave.rejectedReason}</p>}
+                                </div>
+
+                                {/* Approve / Reject inline (pending only) */}
+                                {leave.status === 'pending' && (
+                                  <div className="mt-3 pt-3 border-t border-dashed border-gray-200 flex flex-col sm:flex-row gap-2 items-center">
+                                    {isOwnLeave && user?.role !== 'admin' ? (
+                                      <div className="flex items-center gap-2 text-xs text-amber-700 bg-amber-50 border border-amber-200 px-3 py-2 rounded-lg w-full">
+                                        <FiAlertTriangle size={14} className="shrink-0"/>
+                                        <span>This is your own leave request. It is pending approval from an Administrator.</span>
+                                      </div>
+                                    ) : (
+                                      <div className="w-full space-y-2">
+                                        {leave.policyBalance && !leave.policyBalance.isUnlimited && (leave.policyBalance.isExhausted || leave.policyBalance.wouldExceedBy > 0) && (
+                                          <div className="flex items-center gap-2 text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-lg">
+                                            <FiInfo size={13} className="shrink-0" />
+                                            <span>
+                                              {leave.policyBalance.isExhausted
+                                                ? `Employee has used all ${leave.policyBalance.quota} policy days (0 remaining).`
+                                                : `Approving this request will exceed the policy quota by ${leave.policyBalance.wouldExceedBy} day(s).`}{' '}
+                                              You can still Approve or Reject this request.
+                                            </span>
+                                          </div>
+                                        )}
+                                        <div className="flex flex-col sm:flex-row gap-2 items-center w-full">
+                                          <input placeholder="Remarks (optional)" value={remarks[leave._id]||''} onChange={e=>setRemarks(r=>({...r,[leave._id]:e.target.value}))} className="form-input text-xs py-1.5 flex-1" />
+                                          <input placeholder="Rejection reason (required to reject)" value={rejectionReasons[leave._id]||''} onChange={e=>setRejectionReasons(r=>({...r,[leave._id]:e.target.value}))} className="form-input text-xs py-1.5 flex-1 border-red-200" />
+                                          <div className="flex gap-2">
+                                            <button onClick={()=>updateMut.mutate({id:leave._id,status:'approved',remarks:remarks[leave._id]||''})} className="btn-success btn-sm px-4">
+                                              <FiCheck size={13}/> Approve
+                                            </button>
+                                            <button onClick={()=>handleAction(leave._id,'rejected')} className="btn-danger btn-sm px-4">
+                                              <FiX size={13}/> Reject
+                                            </button>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </motion.div>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )
             })}
           </div>

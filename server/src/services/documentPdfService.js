@@ -1,4 +1,3 @@
-const puppeteer = require('puppeteer');
 const { buildQuotationDocumentHtml, buildInvoiceDocumentHtml, bankLabelFromAccount, inlineUploadImagesInHtml } = require('./documentHtmlService');
 
 let browserPromise = null;
@@ -18,6 +17,9 @@ function launchArgs() {
 }
 
 async function launchBrowser() {
+  // Use dynamic ESM import so Puppeteer loads without triggering CJS/ESM yargs conflict on Node 22+
+  const puppeteerMod = await import('puppeteer');
+  const puppeteer = puppeteerMod.default || puppeteerMod;
   return puppeteer.launch({
     headless: 'new',
     args: launchArgs(),
