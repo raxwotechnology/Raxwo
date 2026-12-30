@@ -105,6 +105,44 @@ app.use((req, res, next) => {
 
 // Universal CORS middleware ensuring Access-Control headers on ALL responses (including errors & preflights)
 app.use((req, res, next) => {
+  const isPublicReadEndpoint =
+    (req.path === '/api/employees/public-team' && ['GET', 'OPTIONS'].includes(req.method)) ||
+    (/^\/api\/recruitment\/jobs(?:\/[^/]+)?$/.test(req.path) && ['GET', 'OPTIONS'].includes(req.method));
+  if (isPublicReadEndpoint) {
+    const publicOrigins = new Set([
+      'https://www.raxwo.lk',
+      'https://raxwo.lk',
+      ...(process.env.RAXWO_LK_DEV_ORIGINS || '')
+        .split(',')
+        .map((origin) => origin.trim())
+        .filter(Boolean),
+    ]);
+    const managementOrigins = new Set([
+      'https://manage.raxwo.net',
+      'http://localhost:5173',
+      ...(process.env.CLIENT_URL ? [process.env.CLIENT_URL.replace(/\/+$/, '')] : []),
+    ]);
+    const origin = req.headers.origin;
+    res.vary('Origin');
+    const isManagementOrigin = origin && managementOrigins.has(origin);
+    const isPublicOrigin = origin && publicOrigins.has(origin);
+    const useManagementCors = isManagementOrigin && !isPublicOrigin;
+    if (useManagementCors || isPublicOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+      if (useManagementCors) {
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Accept, Origin, Cache-Control, Pragma');
+      } else {
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+      }
+    }
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+    return next();
+  }
+
   const origin = req.headers.origin || 'https://manage.raxwo.net';
   res.setHeader('Access-Control-Allow-Origin', origin);
   res.setHeader('Access-Control-Allow-Credentials', 'true');

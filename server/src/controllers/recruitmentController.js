@@ -43,22 +43,61 @@ const scoreCV = (cvSkills, jobSkills) => {
 exports.getJobs = async (req, res, next) => {
   try {
     const { status, department } = req.query;
-    const query = {};
-    if (status) query.status = status; else query.status = 'open';
+    const isRecruitmentManager = ['admin', 'manager'].includes(req.user?.role);
+    const isManagerAllJobsRequest = status === '' && isRecruitmentManager;
+    if (status && status !== 'open' && !isRecruitmentManager) {
+      return res.status(404).json({ success: false, message: 'Jobs not found' });
+    }
+
+    const isPublicOpenJobs = !isManagerAllJobsRequest && (!status || status === 'open');
+    const query = isManagerAllJobsRequest ? {} : { status: status || 'open' };
     if (department) query.department = department;
-    const jobs = await Job.find(query).populate('postedBy', 'name').sort({ createdAt: -1 });
+    if (isPublicOpenJobs) {
+      query.$or = [
+        { deadline: { $exists: false } },
+        { deadline: null },
+        { deadline: { $gt: new Date() } },
+      ];
+    }
+
+    let jobsQuery = Job.find(query).sort({ createdAt: -1 });
+    if (isPublicOpenJobs) {
+      jobsQuery = jobsQuery.select('_id title department type location description requirements skills salaryRange deadline createdAt');
+    }
+    const jobs = await jobsQuery;
     res.json({ success: true, count: jobs.length, jobs });
-  } catch (err) { next(err); }
+  } catch (err) {
+    console.error('[public jobs] Failed to load jobs');
+    res.status(500).json({ success: false, message: 'Unable to load jobs' });
+  }
 };
 
 // @desc    Get single job
 // @route   GET /api/recruitment/jobs/:id
 exports.getJob = async (req, res, next) => {
   try {
-    const job = await Job.findById(req.params.id).populate('postedBy', 'name');
+    const isRecruitmentManager = ['admin', 'manager'].includes(req.user?.role);
+    if (isRecruitmentManager) {
+      const job = await Job.findById(req.params.id).populate('postedBy', 'name');
+      if (!job) return res.status(404).json({ success: false, message: 'Job not found' });
+      return res.json({ success: true, job });
+    }
+
+    const job = await Job.findOne({
+      _id: req.params.id,
+      status: 'open',
+      $or: [
+        { deadline: { $exists: false } },
+        { deadline: null },
+        { deadline: { $gt: new Date() } },
+      ],
+    }).select('_id title department type location description requirements skills salaryRange deadline createdAt');
     if (!job) return res.status(404).json({ success: false, message: 'Job not found' });
     res.json({ success: true, job });
-  } catch (err) { next(err); }
+  } catch (err) {
+    console.error('[public job details] Failed to load job');
+    res.status(404).json({ success: false, message: 'Job not found' });
+  }
 };
 
 // @desc    Create job

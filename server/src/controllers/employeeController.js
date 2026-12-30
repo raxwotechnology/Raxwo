@@ -159,23 +159,62 @@ exports.getPublicOurTeam = async (req, res, next) => {
     let employees = await Employee.find({
       status: { $in: ASSIGNED_STATUSES },
     })
-      .populate('userId', 'name email avatar role isActive')
-      .populate('manager', 'name email avatar role')
-      .sort({ createdAt: -1 });
+      .select('_id userId department designation employmentType profilePhoto')
+      .populate('userId', 'name avatar role isActive')
+      .sort({ createdAt: -1 })
+      .lean();
 
-    employees = employees.filter((e) => e.userId && e.userId.isActive !== false);
+    employees = employees.filter((employee) => employee.userId && employee.userId.isActive !== false);
 
     const seenUsers = new Set();
-    employees = employees.filter((e) => {
-      const uid = String(e.userId?._id || e.userId);
-      if (seenUsers.has(uid)) return false;
-      seenUsers.add(uid);
+    employees = employees.filter((employee) => {
+      const userId = String(employee.userId?._id || employee.userId);
+      if (seenUsers.has(userId)) return false;
+      seenUsers.add(userId);
       return true;
     });
 
-    res.json({ success: true, count: employees.length, employees });
+    const publicEmployees = employees.map((employee) => {
+      const user = employee.userId;
+      const role = String(user.role || '').toLowerCase();
+      const designation = String(employee.designation || '');
+      const normalizedDesignation = designation.toLowerCase();
+      const isDirector = role === 'admin' || ['director', 'ceo', 'founder', 'managing'].some((term) => normalizedDesignation.includes(term));
+      const isManager = role === 'manager' || ['manager', 'lead', 'head', 'supervisor'].some((term) => normalizedDesignation.includes(term));
+      const teamCategory = isDirector ? 'director' : isManager ? 'manager' : 'staff';
+      const roleLevel = isDirector
+        ? 'Executive Board'
+        : isManager
+          ? 'Department Lead'
+          : employee.employmentType === 'intern'
+            ? 'Associate Intern'
+            : 'Specialist';
+
+      return {
+        _id: String(employee._id),
+        name: user.name || '',
+        profilePhoto: employee.profilePhoto || user.avatar || '',
+        designation: employee.designation || '',
+        department: employee.department || '',
+        employmentType: employee.employmentType || '',
+        roleLevel,
+        activeMemberStatus: 'Active Member',
+        teamCategory,
+        // The existing Our Team page reads these limited user fields directly.
+        userId: {
+          name: user.name || '',
+          avatar: user.avatar || '',
+          role: user.role || '',
+          isActive: user.isActive !== false,
+        },
+      };
+    });
+
+    res.set('Cache-Control', 'no-store');
+    res.json({ success: true, count: publicEmployees.length, employees: publicEmployees });
   } catch (err) {
-    next(err);
+    console.error('[public team] Failed to load employees');
+    res.status(500).json({ success: false, message: 'Unable to load public team' });
   }
 };
 
