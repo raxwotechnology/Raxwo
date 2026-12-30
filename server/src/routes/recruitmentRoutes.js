@@ -1,12 +1,12 @@
 const express = require('express');
 const router = express.Router();
 const { getJobs, getJob, createJob, updateJob, deleteJob, applyForJob, getApplications, getApplication, updateApplicationStatus, getJobRanking } = require('../controllers/recruitmentController');
-const { protect, authorize } = require('../middleware/auth');
+const { protect, authorize, optionalAuth } = require('../middleware/auth');
 const { uploadCV } = require('../middleware/upload');
 
 // Public job routes
-router.get('/jobs', getJobs);
-router.get('/jobs/:id', getJob);
+router.get('/jobs', optionalAuth, getJobs);
+router.get('/jobs/:id', optionalAuth, getJob);
 router.get('/jobs/:id/ranking', protect, authorize('admin', 'manager'), getJobRanking);
 
 // Protected job management
